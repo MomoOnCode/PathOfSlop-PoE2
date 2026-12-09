@@ -18,7 +18,7 @@ local HOST = "127.0.0.1"
 local DEFAULT_PORT = 7390
 local PROTOCOL_VERSIONS = { ["2025-11-25"] = true, ["2025-06-18"] = true, ["2025-03-26"] = true }
 local DEFAULT_PROTOCOL_VERSION = "2025-06-18"
-local INSTRUCTIONS = "Tools act on the build open in the user's Path of Building (PoE2) window. Edits appear in the window as they are made."
+local INSTRUCTIONS = "Tools act on the build open in the user's Path of Building (PoE2) window. Edits appear in the window as they are made, and each edit returns the stats it changed. Before designing or changing a build, call get_build_guide once: it explains how to judge a Path of Exile 2 build and how to use these tools. Read game numbers from the tools, not from memory. Before calling a build finished, run check_build."
 
 local Agent = {
 	sessions = { },

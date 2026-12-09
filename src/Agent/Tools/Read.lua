@@ -79,3 +79,23 @@ register({
 		return { count = #mods, mods = mods }
 	end,
 })
+
+register({
+	name = "check_build",
+	description = "Look over the open build the way a player does before trusting it. Returns problems (resistances under the cap, unmet attribute requirements, over-reserved spirit or mana, a skill that costs more mana than there is, too many points, PoB's own warnings) and notes (unspent points, empty slots, jewel and rune sockets, chaos resistance), plus the defensive numbers and what the damage numbers assume: the enemy setting, every configuration option that is set, which skills count toward Full DPS, and custom modifiers. Run it before calling a build finished.",
+	inputSchema = schema.input({ }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.CheckBuild()
+	end,
+})
+
+register({
+	name = "get_build_guide",
+	description = "How to design and judge a Path of Exile 2 build with these tools: the order to work in, how damage and defence are layered, how to keep the numbers honest, how to lay out a leveling guide as loadouts, and what to report. Read it once before designing or changing a build.",
+	inputSchema = schema.input({ }),
+	readOnly = true,
+	handler = function(args)
+		return { guide = LoadModule("Agent/Guide") }
+	end,
+})

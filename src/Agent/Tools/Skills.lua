@@ -93,14 +93,17 @@ register({
 
 register({
 	name = "set_skill_group",
-	description = "Change a skill group's label, or enable or disable the whole group.",
+	description = "Change a skill group: its label, whether it is enabled, and whether it counts toward Full DPS (and how many times). Full DPS should include only skills that really are used together.",
 	inputSchema = schema.input({
 		group = groupParam,
 		label = schema.string("New label."),
 		enabled = schema.boolean("Whether the group is enabled."),
+		include_in_full_dps = schema.boolean("Whether the group counts toward Full DPS."),
+		count = schema.number("How many times the group counts toward Full DPS. Default 1."),
 	}, { "group" }),
 	handler = function(args)
 		return change(function()
+			args.includeInFullDPS = args.include_in_full_dps
 			return { group = adapter.SetSkillGroup(args.group, args) }
 		end)
 	end,

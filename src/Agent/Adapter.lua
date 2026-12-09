@@ -910,6 +910,7 @@ local function describeGroup(build, group, index)
 		index = index,
 		label = Adapter.Plain((group.label and group.label:match("%S")) and group.label or group.displayLabel or ""),
 		enabled = group.enabled and true or false,
+		includeInFullDPS = group.includeInFullDPS and true or false,
 		isMainSkill = build.mainSocketGroup == index,
 		weaponSet = Adapter.Plain(build.skillsTab:GetSocketGroupWeaponSetLabel(group)),
 		grantedBy = group.source and Adapter.Plain(group.source) or nil,
@@ -1077,6 +1078,12 @@ function Adapter.SetSkillGroup(groupNumber, change)
 	end
 	if change.enabled ~= nil then
 		group.enabled = change.enabled and true or false
+	end
+	if change.includeInFullDPS ~= nil then
+		group.includeInFullDPS = change.includeInFullDPS and true or false
+	end
+	if change.count ~= nil then
+		group.groupCount = math.max(0, tonumber(change.count) or 1)
 	end
 	afterSkillEdit(build, group)
 	return describeGroup(build, group, tonumber(groupNumber))
@@ -2334,6 +2341,204 @@ function Adapter.ListRankStats()
 		end
 	end
 	return list
+end
+
+-- Build check ----------------------------------------------------------------------------
+
+local RESIST_TYPES = { "Fire", "Cold", "Lightning", "Chaos" }
+
+local function configValue(configTab, name)
+	local value = configTab.input[name]
+	if value == nil then
+		value = configTab.placeholder[name]
+	end
+	return value
+end
+
+--- Looks over the open build for the things players check before trusting it: resistances,
+--- requirements, reservations, unspent points, empty slots and sockets, and what the numbers assume.
+function Adapter.CheckBuild()
+	local build = Adapter.GetBuild()
+	Adapter.EnsureCalculated()
+	local output = build.calcsTab.mainOutput
+	local problems, notes = { }, { }
+	local function problem(text, ...)
+		problems[#problems + 1] = select("#", ...) > 0 and text:format(...) or text
+	end
+	local function note(text, ...)
+		notes[#notes + 1] = select("#", ...) > 0 and text:format(...) or text
+	end
+	local function number(name)
+		local value = readOutput(output, name)
+		return isFinite(value) and value or 0
+	end
+
+	-- Resistances
+	local resists = { }
+	for _, element in ipairs(RESIST_TYPES) do
+		local value, missing = number(element .. "Resist"), number("Missing" .. element .. "Resist")
+		local cap = value + missing
+		resists[element:lower()] = { value = value, cap = cap, overCap = number(element .. "ResistOverCap") }
+		if missing > 0 then
+			if element == "Chaos" then
+				note("Chaos resistance is %d%% (cap %d%%)", value, cap)
+			else
+				problem("%s resistance is %d%%, below the %d%% cap", element, value, cap)
+			end
+		end
+	end
+
+	-- Attribute requirements
+	local attributes = { }
+	for _, attr in ipairs({ "Str", "Dex", "Int" }) do
+		local have, need = number(attr), number("Req" .. attr)
+		attributes[attr:lower()] = { value = have, required = need }
+		if have < need then
+			problem("%s is %d but gear and gems need %d", attr, have, need)
+		end
+	end
+
+	-- Reservations and costs
+	local spirit = { total = number("Spirit"), reserved = number("SpiritReserved"), unreserved = number("SpiritUnreserved") }
+	if spirit.unreserved < 0 then
+		problem("Spirit is over-reserved by %d", -spirit.unreserved)
+	end
+	if number("ManaUnreserved") < 0 then
+		problem("Mana is over-reserved by %d", -number("ManaUnreserved"))
+	end
+	local mana = { unreserved = number("ManaUnreserved"), costPerUse = number("ManaCost"), regenPerSecond = number("ManaRegenRecovery") }
+	if mana.costPerUse > mana.unreserved then
+		problem("The main skill costs %d mana but only %d is available", mana.costPerUse, mana.unreserved)
+	end
+
+	-- Passive points
+	local used, ascendancyUsed, _, _, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
+	local normalUsed = used - math.min(weaponSet1 or 0, weaponSet2 or 0)
+	local maxAtHundred = 99 + (build.maxWeaponSets or 0) + number("ExtraPoints")
+	local available = math.max(0, maxAtHundred - (100 - build.characterLevel))
+	local points = {
+		level = build.characterLevel,
+		passivePointsUsed = normalUsed,
+		passivePointsAvailable = available,
+		ascendancyPointsUsed = ascendancyUsed,
+		ascendancyPointsMax = 8,
+		weaponSet1PointsUsed = weaponSet1,
+		weaponSet2PointsUsed = weaponSet2,
+	}
+	if normalUsed > available then
+		problem("%d passive points are allocated but a level %d character has about %d", normalUsed, build.characterLevel, available)
+	elseif normalUsed < available then
+		note("%d passive points are unspent at level %d (assuming every quest point)", available - normalUsed, build.characterLevel)
+	end
+	if ascendancyUsed < 8 then
+		note("%d of 8 ascendancy points are used", ascendancyUsed)
+	end
+
+	-- Empty slots and sockets
+	local emptySlots, emptyJewelSockets, emptyRuneSockets = { }, { }, { }
+	for _, slot in ipairs(build.itemsTab.orderedSlots) do
+		local item = build.itemsTab.items[slot.selItemId]
+		if slot.nodeId then
+			if build.spec.allocNodes[slot.nodeId] and not item then
+				emptyJewelSockets[#emptyJewelSockets + 1] = slot.slotName
+			end
+		elseif not item then
+			local name = slot.slotName
+			-- Skip slots most characters cannot use: the off hand, swap weapons, a third ring, limb sockets
+			if not name:find("Swap") and name ~= "Weapon 2" and name ~= "Ring 3" and not name:find("^Arm ") and not name:find("^Leg ") then
+				emptySlots[#emptySlots + 1] = name
+			end
+		elseif (item.itemSocketCount or 0) > 0 then
+			local empty = 0
+			for socket = 1, item.itemSocketCount do
+				if not item.runes or not item.runes[socket] or item.runes[socket] == "None" then
+					empty = empty + 1
+				end
+			end
+			if empty > 0 then
+				emptyRuneSockets[#emptyRuneSockets + 1] = { slot = slot.slotName, item = Adapter.Plain(item.name), empty = empty }
+			end
+		end
+	end
+	if #emptySlots > 0 then
+		note("Empty slots: %s", table.concat(emptySlots, ", "))
+	end
+	if #emptyJewelSockets > 0 then
+		note("%d allocated jewel socket(s) have no jewel", #emptyJewelSockets)
+	end
+	if #emptyRuneSockets > 0 then
+		note("%d item(s) have empty rune sockets", #emptyRuneSockets)
+	end
+
+	-- What the numbers assume
+	local configTab = build.configTab
+	local conditions = { }
+	for _, option in ipairs(Adapter.ListConfigOptions()) do
+		-- Only options that affect this build; quest rewards and the enemy settings are reported apart
+		if option.applies and option.value ~= nil and option.value ~= false and option.section ~= "Quest Rewards"
+			and option.name ~= "enemyIsBoss" and option.name ~= "resistancePenalty" and option.name ~= "presetBossSkills" then
+			conditions[#conditions + 1] = { name = option.name, label = option.label, value = option.value, section = option.section }
+		end
+	end
+	local fullDps = { }
+	for index, group in ipairs(build.skillsTab.socketGroupList) do
+		if group.includeInFullDPS and group.enabled then
+			fullDps[#fullDps + 1] = { group = index, label = Adapter.Plain(group.displayLabel or group.label or ""), count = group.groupCount or 1 }
+		end
+	end
+	local assumptions = {
+		enemy = configValue(configTab, "enemyIsBoss"),
+		resistancePenalty = configValue(configTab, "resistancePenalty"),
+		conditionsSet = conditions,
+		fullDpsGroups = fullDps,
+		customModifiers = Adapter.GetCustomModifiers(),
+	}
+	if #conditions > 0 then
+		note("%d configuration options are set: each one needs a real source in the build and realistic uptime", #conditions)
+	end
+	if assumptions.customModifiers and assumptions.customModifiers ~= "" then
+		note("Custom modifiers are set and are counted in the numbers")
+	end
+	local unsupported = Adapter.GetUnsupportedMods()
+	if #unsupported > 0 then
+		note("%d modifier line(s) are not understood by Path of Building and are missing from the numbers (list_unsupported_mods)", #unsupported)
+	end
+	for _, warning in ipairs(Adapter.GetWarnings()) do
+		problem(warning)
+	end
+
+	return {
+		problems = problems,
+		notes = notes,
+		resistances = resists,
+		attributes = attributes,
+		spirit = spirit,
+		mana = mana,
+		points = points,
+		emptySlots = emptySlots,
+		emptyJewelSockets = emptyJewelSockets,
+		emptyRuneSockets = emptyRuneSockets,
+		defences = {
+			life = number("Life"),
+			energyShield = number("EnergyShield"),
+			mana = number("Mana"),
+			armour = number("Armour"),
+			evasion = number("Evasion"),
+			effectiveHitPool = number("TotalEHP"),
+			maximumHitTaken = {
+				physical = number("PhysicalMaximumHitTaken"),
+				fire = number("FireMaximumHitTaken"),
+				cold = number("ColdMaximumHitTaken"),
+				lightning = number("LightningMaximumHitTaken"),
+				chaos = number("ChaosMaximumHitTaken"),
+			},
+			lifeRegenPerSecond = number("LifeRegenRecovery"),
+			energyShieldRegenPerSecond = number("EnergyShieldRegenRecovery"),
+			stunThreshold = number("StunThreshold"),
+			ailmentThreshold = number("AilmentThreshold"),
+		},
+		assumptions = assumptions,
+	}
 end
 
 return Adapter
