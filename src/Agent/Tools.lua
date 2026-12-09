@@ -117,9 +117,9 @@ local function change(edit)
 	end)
 end
 
-local toolFiles = { "Read", "Build", "Tree", "Skills", "Items", "Config", "Loadouts", "Sets", "Compare" }
+local toolFiles = { "Read", "Build", "Tree", "Skills", "Items", "Config", "Loadouts", "Sets", "WhatIf", "Compare" }
 for _, file in ipairs(toolFiles) do
-	LoadModule("Agent/Tools/" .. file, { register = register, adapter = adapter, object = object, schema = schema, defer = Tools.defer, change = change, config = config })
+	LoadModule("Agent/Tools/" .. file, { register = register, adapter = adapter, object = object, schema = schema, defer = Tools.defer, change = change, statChanges = statChanges, config = config })
 end
 
 if config.allowLua then

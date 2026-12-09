@@ -1974,4 +1974,366 @@ function Adapter.RequestRecalculation()
 	Adapter.GetBuild().buildFlag = true
 end
 
+-- What-if calculations -------------------------------------------------------------------
+-- PoB keeps a calculator that works out the build's numbers with a change applied, without
+-- making the change. The tree heat map, item tooltips and gem sorting all use it; so do these.
+
+local RANK_TIME_LIMIT = 8000 -- milliseconds a ranking may hold up the window
+
+--- Sidebar stats read from a given calculation output, as a flat name -> value table.
+local function snapshotOutput(build, output)
+	local skillFlags = getActor(build, "player").mainSkill.activeEffect.statSet.skillFlags
+	local snapshot = { }
+	for _, statData in ipairs(build.displayStats) do
+		if statData.stat and statData.stat ~= "SkillDPS" and not statData.hideStat
+			and (not statData.flag or skillFlags[statData.flag]) and not (statData.notFlag and skillFlags[statData.notFlag]) then
+			local value = output[statData.stat]
+			if value and statData.childStat then
+				value = value[statData.childStat]
+			end
+			if isFinite(value) and value ~= 0 then
+				snapshot[statData.childStat and (statData.stat .. "." .. statData.childStat) or statData.stat] = value
+			end
+		end
+	end
+	return snapshot
+end
+
+local function getCalculator(build)
+	Adapter.EnsureCalculated()
+	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+	if not calcFunc then
+		error("Path of Building has not calculated this build yet", 0)
+	end
+	return calcFunc, calcBase
+end
+
+--- The stat a ranking measures: one of PoB's own "sort by" stats, or any output name.
+local function getPowerStat(name)
+	name = tostring(name or "CombinedDPS")
+	local wanted = name:lower()
+	for _, entry in ipairs(data.powerStatList) do
+		if entry.stat and (entry.stat:lower() == wanted or entry.label:lower() == wanted) then
+			return entry
+		end
+	end
+	return { stat = name, label = name }
+end
+
+local function readPowerStat(output, powerStat)
+	local value = data.powerStatList.GetFromOutput(output, powerStat)
+	return isFinite(value) and value or 0
+end
+
+local function percentOf(gain, base)
+	if base == 0 then
+		return nil
+	end
+	return math.floor(gain / math.abs(base) * 10000 + 0.5) / 100
+end
+
+--- Works out the build's stats with changes applied, without applying them.
+--- changes: addNodes, removeNodes (ids or names), itemText or itemId with optional slot, emptySlot.
+function Adapter.Preview(changes)
+	local build = Adapter.GetBuild()
+	local calcFunc, calcBase = getCalculator(build)
+	local override, summary = { }, { }
+	if changes.addNodes and #changes.addNodes > 0 then
+		override.addNodes = { }
+		local added = { }
+		for _, idOrName in ipairs(changes.addNodes) do
+			local node = Adapter.FindNode(idOrName)
+			if node.alloc then
+				error(node.dn .. " is already allocated", 0)
+			elseif not node.path then
+				error(node.dn .. " cannot be reached from the current tree", 0)
+			end
+			for _, pathNode in ipairs(node.path) do
+				if not override.addNodes[pathNode] then
+					override.addNodes[pathNode] = true
+					added[#added + 1] = { id = pathNode.id, name = pathNode.dn }
+				end
+			end
+		end
+		summary.nodesAdded = added
+		summary.pointsSpent = #added
+	end
+	if changes.removeNodes and #changes.removeNodes > 0 then
+		override.removeNodes = { }
+		local removed = { }
+		for _, idOrName in ipairs(changes.removeNodes) do
+			local node = Adapter.FindNode(idOrName)
+			if not node.alloc then
+				error(node.dn .. " is not allocated", 0)
+			end
+			for _, dependent in ipairs(node.depends or { node }) do
+				if not override.removeNodes[dependent] then
+					override.removeNodes[dependent] = true
+					removed[#removed + 1] = { id = dependent.id, name = dependent.dn }
+				end
+			end
+		end
+		summary.nodesRemoved = removed
+		summary.pointsRefunded = #removed
+	end
+	if changes.itemText or changes.itemId then
+		local item
+		if changes.itemText then
+			item = new("Item"):Item(tostring(changes.itemText))
+			if not item.base then
+				error("Path of Building could not read that item: no known base type was found in the text", 0)
+			end
+			item:NormaliseQuality()
+			item:BuildModList()
+		else
+			item = getItem(build, changes.itemId)
+		end
+		local slot = getSlot(build, changes.slot or item:GetPrimarySlot())
+		if not build.itemsTab:IsItemValidForSlot(item, slot.slotName) then
+			error(Adapter.Plain(item.name) .. " cannot go in " .. slot.slotName, 0)
+		end
+		override.repSlotName = slot.slotName
+		override.repItem = item
+		local current = build.itemsTab.items[slot.selItemId]
+		summary.item = Adapter.Plain(item.name)
+		summary.slot = slot.slotName
+		summary.replaces = current and Adapter.Plain(current.name) or nil
+	elseif changes.emptySlot then
+		local slot = getSlot(build, changes.emptySlot)
+		override.repSlotName = slot.slotName
+		local current = build.itemsTab.items[slot.selItemId]
+		summary.slot = slot.slotName
+		summary.removes = current and Adapter.Plain(current.name) or nil
+	end
+	if not next(override) then
+		error("Nothing to preview. Give nodes to add or remove, an item, or a slot to empty", 0)
+	end
+	local output = calcFunc(override)
+	return summary, snapshotOutput(build, calcBase), snapshotOutput(build, output)
+end
+
+--- Ranks passive nodes by what they would add to one stat.
+--- Unallocated nodes are costed with the path to reach them; with options.allocated, ranks what each
+--- allocated node (and everything that depends on it) is worth, least valuable first.
+function Adapter.RankNodes(options)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	options = options or { }
+	local calcFunc, calcBase = getCalculator(build)
+	local powerStat = getPowerStat(options.stat)
+	local base = readPowerStat(calcBase, powerStat)
+	local maxDistance = math.max(1, math.min(tonumber(options.maxDistance) or 3, 10))
+	local wantedType = options.type and tostring(options.type):lower() or nil
+	local candidates = { }
+	for _, node in pairs(spec.nodes) do
+		local typeName = node.isAttribute and "Attribute" or node.type
+		if node.modKey ~= "" and not HIDDEN_NODE_TYPES[node.type] and not isOtherAscendancy(spec, node)
+			and not build.calcsTab.mainEnv.grantedPassives[node.id]
+			and (not wantedType or tostring(typeName):lower() == wantedType) then
+			if options.allocated then
+				if node.alloc and node.depends and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
+					candidates[#candidates + 1] = node
+				end
+			elseif not node.alloc and node.path and #node.path <= maxDistance then
+				candidates[#candidates + 1] = node
+			end
+		end
+	end
+	-- Nearest first, so a time limit cuts off the far nodes rather than the near ones
+	table.sort(candidates, function(a, b)
+		local costA, costB = #(options.allocated and a.depends or a.path), #(options.allocated and b.depends or b.path)
+		if costA ~= costB then
+			return costA < costB
+		end
+		return a.id < b.id
+	end)
+	local start, ranked, cache, stoppedEarly = GetTime(), { }, { }, false
+	for _, node in ipairs(candidates) do
+		if GetTime() - start > RANK_TIME_LIMIT then
+			stoppedEarly = true
+			break
+		end
+		local group = options.allocated and node.depends or node.path
+		local points = #group
+		local output = points == 1 and cache[node.modKey]
+		if not output then
+			local nodes = { }
+			for _, member in ipairs(group) do
+				nodes[member] = true
+			end
+			output = calcFunc(options.allocated and { removeNodes = nodes } or { addNodes = nodes })
+			if points == 1 then
+				cache[node.modKey] = output
+			end
+		end
+		local gain = readPowerStat(output, powerStat) - base
+		if options.allocated then
+			gain = -gain
+		end
+		if options.allocated or gain > 0 then
+			local entry = describeNode(node, true)
+			entry.allocated, entry.pointsToReach, entry.reachable = nil, nil, nil
+			entry.points = points
+			entry.gain = gain
+			entry.gainPercent = percentOf(gain, base)
+			entry.gainPerPoint = gain / points
+			if points > 1 and not options.allocated then
+				local via = { }
+				for index = 1, points - 1 do
+					via[index] = group[index].dn
+				end
+				entry.via = via
+			end
+			ranked[#ranked + 1] = entry
+		end
+	end
+	table.sort(ranked, function(a, b)
+		if options.allocated then
+			return a.gainPerPoint < b.gainPerPoint
+		end
+		return a.gainPerPoint > b.gainPerPoint
+	end)
+	local limit = math.max(1, math.min(tonumber(options.limit) or 15, 100))
+	for index = #ranked, limit + 1, -1 do
+		ranked[index] = nil
+	end
+	return {
+		stat = powerStat.stat,
+		current = base,
+		nodesChecked = #candidates,
+		stoppedEarly = stoppedEarly or nil,
+		nodes = ranked,
+	}
+end
+
+--- Ranks the support gems that could go in a skill group by what each would add to one stat.
+--- options.replace names a gem in the group to leave out while testing, to rank swaps for it.
+function Adapter.RankSupports(index, options)
+	local build = Adapter.GetBuild()
+	local skillsTab = build.skillsTab
+	options = options or { }
+	local group = getGroup(build, index)
+	index = groupIndex(build, group)
+	if not (group.displaySkillList and group.displaySkillList[1]) then
+		error("Skill group " .. index .. " has no active skill to support", 0)
+	end
+	local calcFunc = getCalculator(build)
+	local powerStat = getPowerStat(options.stat)
+	local inGroup, elsewhere, replaced = { }, { }, nil
+	for groupNumber, other in ipairs(skillsTab.socketGroupList) do
+		for _, gemInstance in ipairs(other.gemList) do
+			local name = gemInstance.gemData and gemInstance.gemData.name or gemInstance.nameSpec
+			if other == group then
+				inGroup[name] = true
+				if options.replace and name:lower() == tostring(options.replace):lower() then
+					replaced = gemInstance
+				end
+			elseif name then
+				elsewhere[name] = groupNumber
+			end
+		end
+	end
+	if options.replace and not replaced then
+		error("Skill group " .. index .. " has no gem named '" .. tostring(options.replace) .. "'", 0)
+	end
+	local candidates = { }
+	for _, gemData in pairs(build.data.gems) do
+		local effect = gemData.grantedEffect
+		if effect and effect.support and not effect.legacy and not effect.fromItem and not effect.fromTree
+			and not inGroup[gemData.name] and (options.lineage ~= false or not effect.isLineage) then
+			for _, activeSkill in ipairs(group.displaySkillList) do
+				if calcLib.canGrantedEffectSupportActiveSkill(effect, activeSkill) then
+					candidates[#candidates + 1] = gemData
+					break
+				end
+			end
+		end
+	end
+	table.sort(candidates, function(a, b)
+		return a.name < b.name
+	end)
+
+	local gemList, displayGemList = group.gemList, group.displayGemList
+	local wasEnabled = replaced and replaced.enabled
+	local slot = #gemList + 1
+	local ranked, stoppedEarly, base = { }, false, 0
+	local ok, err = pcall(function()
+		if replaced then
+			replaced.enabled = false
+		end
+		local override = { mainSocketGroup = index }
+		base = readPowerStat(calcFunc(override), powerStat)
+		local start = GetTime()
+		for _, gemData in ipairs(candidates) do
+			if GetTime() - start > RANK_TIME_LIMIT then
+				stoppedEarly = true
+				break
+			end
+			gemList[slot] = {
+				level = skillsTab:ProcessGemLevel(gemData),
+				quality = skillsTab.defaultGemQuality or 0,
+				count = 1,
+				enabled = true,
+				enableGlobal1 = true,
+				enableGlobal2 = true,
+				gemId = gemData.id,
+				nameSpec = gemData.name,
+				skillId = gemData.grantedEffectId,
+				gemData = gemData,
+			}
+			local gain = readPowerStat(calcFunc(override), powerStat) - base
+			gemList[slot] = nil
+			if gain ~= 0 then
+				ranked[#ranked + 1] = {
+					name = gemData.name,
+					gain = gain,
+					gainPercent = percentOf(gain, base),
+					lineage = gemData.grantedEffect.isLineage or nil,
+					tier = gemData.Tier,
+					usedInGroup = elsewhere[gemData.name],
+					description = type(gemData.grantedEffect.description) == "string" and Adapter.Plain(gemData.grantedEffect.description) or nil,
+				}
+			end
+		end
+	end)
+	-- Put the group back exactly as it was, whatever happened
+	gemList[slot] = nil
+	if replaced then
+		replaced.enabled = wasEnabled
+	end
+	group.displayGemList = displayGemList
+	skillsTab:ProcessSocketGroup(group)
+	build.buildFlag = true
+	if not ok then
+		error(err, 0)
+	end
+	table.sort(ranked, function(a, b)
+		return a.gain > b.gain
+	end)
+	local limit = math.max(1, math.min(tonumber(options.limit) or 15, 100))
+	for position = #ranked, limit + 1, -1 do
+		ranked[position] = nil
+	end
+	return {
+		stat = powerStat.stat,
+		group = index,
+		without = replaced and options.replace or nil,
+		current = base,
+		supportsChecked = #candidates,
+		stoppedEarly = stoppedEarly or nil,
+		supports = ranked,
+	}
+end
+
+--- The stats a ranking can measure, as PoB lists them in its own "sort by" menus.
+function Adapter.ListRankStats()
+	local list = { }
+	for _, entry in ipairs(data.powerStatList) do
+		if entry.stat then
+			list[#list + 1] = { stat = entry.stat, label = entry.label }
+		end
+	end
+	return list
+end
+
 return Adapter
