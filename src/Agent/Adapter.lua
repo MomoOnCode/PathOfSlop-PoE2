@@ -2546,4 +2546,412 @@ function Adapter.CheckBuild()
 	}
 end
 
+-- Runes, anoints, jewel sockets, affixes ---------------------------------------------------
+
+--- Tells PoB an item already in the build was edited in place.
+local function afterItemEdit(build)
+	build.itemsTab:PopulateSlots()
+	build.itemsTab:AddUndoState()
+	build.buildFlag = true
+end
+
+local function equippedSlotName(build, item)
+	for _, slot in ipairs(build.itemsTab.orderedSlots) do
+		if slot.selItemId == item.id then
+			return slot.slotName
+		end
+	end
+	error(Adapter.Plain(item.name) .. " is not equipped, so there is nothing to measure it against. Equip it first", 0)
+end
+
+local function copyItem(item)
+	local copy = new("Item"):Item(item:BuildRaw())
+	copy.id = item.id
+	return copy
+end
+
+local function runeLines(rune)
+	local lines = { }
+	for _, line in ipairs(rune.lines or { }) do
+		lines[#lines + 1] = Adapter.Plain(line)
+	end
+	return lines
+end
+
+local function validRunes(build, item)
+	local list = { }
+	for _, rune in ipairs(build.itemsTab:GetValidRunesForItem(item)) do
+		if rune.name and rune.name ~= "None" then
+			list[#list + 1] = rune
+		end
+	end
+	return list
+end
+
+local function currentRunes(item)
+	local runes = { }
+	for socket = 1, item.itemSocketCount or 0 do
+		runes[socket] = item.runes and item.runes[socket] or "None"
+	end
+	return runes
+end
+
+--- Runes and soul cores that fit an item, with what each gives on that kind of item.
+function Adapter.ListRunes(itemId, query, limit)
+	local build = Adapter.GetBuild()
+	local item = getItem(build, itemId)
+	local words = queryWords(query)
+	local found = { }
+	for _, rune in ipairs(validRunes(build, item)) do
+		local lines = runeLines(rune)
+		if hasAllWords((rune.name .. " " .. table.concat(lines, " ")):lower(), words) then
+			found[#found + 1] = { name = rune.name, type = rune.type, limit = rune.limit, lines = lines }
+		end
+	end
+	return { item = Adapter.Plain(item.name), sockets = item.itemSocketCount or 0, runes = currentRunes(item), choices = sortAndLimit(found, limit, 40, 300) }
+end
+
+--- Sets an item's rune sockets. runes is a list by socket; "None" or a missing entry empties one.
+function Adapter.SetRunes(itemId, runes, sockets)
+	local build = Adapter.GetBuild()
+	-- Edit a copy and swap it in, so undo still has the item as it was
+	local item = copyItem(getItem(build, itemId))
+	if sockets ~= nil then
+		local count = tonumber(sockets)
+		if not count or count < 0 or count > 6 then
+			error("sockets must be 0 to 6", 0)
+		end
+		item.itemSocketCount = count
+	end
+	if (item.itemSocketCount or 0) == 0 then
+		error(Adapter.Plain(item.name) .. " has no rune sockets. Pass sockets to give it some", 0)
+	end
+	if runes then
+		if #runes > item.itemSocketCount then
+			error(Adapter.Plain(item.name) .. " has " .. item.itemSocketCount .. " socket(s) but " .. #runes .. " runes were given", 0)
+		end
+		local byName = { }
+		for _, rune in ipairs(validRunes(build, item)) do
+			byName[rune.name:lower()] = rune.name
+		end
+		item.runes = item.runes or { }
+		for socket = 1, item.itemSocketCount do
+			local wanted = runes[socket]
+			if wanted == nil or wanted == "" or tostring(wanted):lower() == "none" then
+				item.runes[socket] = "None"
+			else
+				local name = byName[tostring(wanted):lower()]
+				if not name then
+					error("'" .. tostring(wanted) .. "' does not fit " .. Adapter.Plain(item.name) .. ". Use list_runes to see what does", 0)
+				end
+				item.runes[socket] = name
+			end
+		end
+	end
+	item:UpdateRunes()
+	item:BuildAndParseRaw()
+	item:BuildModList()
+	build.itemsTab.items[item.id] = item
+	afterItemEdit(build)
+	return { item = Adapter.Plain(item.name), sockets = item.itemSocketCount, runes = currentRunes(item) }
+end
+
+--- Ranks the runes that fit one socket of an equipped item by what each would add to a stat.
+function Adapter.RankRunes(itemId, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local item = getItem(build, itemId)
+	local slotName = equippedSlotName(build, item)
+	local count = item.itemSocketCount or 0
+	if count == 0 then
+		error(Adapter.Plain(item.name) .. " has no rune sockets", 0)
+	end
+	local socket = tonumber(options.socket)
+	if not socket then
+		socket = 1
+		for index, name in ipairs(currentRunes(item)) do
+			if name == "None" then
+				socket = index
+				break
+			end
+		end
+	end
+	if socket < 1 or socket > count then
+		error("socket must be 1 to " .. count, 0)
+	end
+	local calcFunc = getCalculator(build)
+	local powerStat = getPowerStat(options.stat)
+	local function measure(runeName)
+		local copy = copyItem(item)
+		copy.runes[socket] = runeName
+		copy:UpdateRunes()
+		copy:BuildAndParseRaw()
+		return readPowerStat(calcFunc({ repSlotName = slotName, repItem = copy }), powerStat)
+	end
+	local base = measure("None")
+	local ranked, start, stoppedEarly = { }, GetTime(), false
+	for _, rune in ipairs(validRunes(build, item)) do
+		if GetTime() - start > RANK_TIME_LIMIT then
+			stoppedEarly = true
+			break
+		end
+		local gain = measure(rune.name) - base
+		if gain ~= 0 then
+			ranked[#ranked + 1] = { name = rune.name, type = rune.type, gain = gain, gainPercent = percentOf(gain, base), lines = runeLines(rune) }
+		end
+	end
+	table.sort(ranked, function(a, b)
+		return a.gain > b.gain
+	end)
+	local limit = math.max(1, math.min(tonumber(options.limit) or 15, 100))
+	for index = #ranked, limit + 1, -1 do
+		ranked[index] = nil
+	end
+	return {
+		stat = powerStat.stat, item = Adapter.Plain(item.name), socket = socket, currentRune = currentRunes(item)[socket],
+		withEmptySocket = base, stoppedEarly = stoppedEarly or nil, runes = ranked,
+	}
+end
+
+local function withAnoint(item, node, enchantSlot)
+	local copy = copyItem(item)
+	if #copy.enchantModLines >= enchantSlot then
+		table.remove(copy.enchantModLines, enchantSlot)
+	else
+		-- Imported items can carry their anoint as an implicit line instead
+		local seen = 0
+		for index, modLine in ipairs(copy.implicitModLines) do
+			if modLine.line:match("^Allocates ") then
+				seen = seen + 1
+				if seen == enchantSlot then
+					table.remove(copy.implicitModLines, index)
+					break
+				end
+			end
+		end
+	end
+	if node then
+		table.insert(copy.enchantModLines, math.min(enchantSlot, #copy.enchantModLines + 1), { enchant = true, line = "Allocates " .. node.dn })
+	end
+	copy:BuildAndParseRaw()
+	return copy
+end
+
+local function currentAnoints(item)
+	local names = { }
+	for _, listName in ipairs({ "enchantModLines", "implicitModLines" }) do
+		for _, modLine in ipairs(item[listName] or { }) do
+			local name = modLine.line:match("^Allocates (.+)$")
+			if name then
+				names[#names + 1] = name
+			end
+		end
+	end
+	return names
+end
+
+--- Anoints an item with a notable passive, or removes its anoint when node is nil.
+function Adapter.SetAnoint(itemId, nodeIdOrName, enchantSlot)
+	local build = Adapter.GetBuild()
+	local item = getItem(build, itemId)
+	enchantSlot = math.max(1, tonumber(enchantSlot) or 1)
+	local node
+	if nodeIdOrName ~= nil and nodeIdOrName ~= "" then
+		node = Adapter.FindNode(nodeIdOrName)
+		if not (node.recipe and #node.recipe >= 1) then
+			error(node.dn .. " cannot be anointed", 0)
+		end
+	end
+	local anointed = withAnoint(item, node, enchantSlot)
+	build.itemsTab.items[item.id] = anointed
+	anointed:BuildModList()
+	afterItemEdit(build)
+	return { item = Adapter.Plain(anointed.name), anoints = currentAnoints(anointed) }
+end
+
+--- Ranks the notables that could be anointed on an equipped item by what each would add to a stat.
+function Adapter.RankAnoints(itemId, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local item = getItem(build, itemId)
+	local slotName = equippedSlotName(build, item)
+	local enchantSlot = math.max(1, tonumber(options.enchantSlot) or 1)
+	local calcFunc = getCalculator(build)
+	local powerStat = getPowerStat(options.stat)
+	local base = readPowerStat(calcFunc({ repSlotName = slotName, repItem = withAnoint(item, nil, enchantSlot) }), powerStat)
+	local candidates = { }
+	for _, node in pairs(build.spec.nodes) do
+		if node.recipe and #node.recipe >= 1 and not node.alloc and node.dn then
+			candidates[#candidates + 1] = node
+		end
+	end
+	table.sort(candidates, function(a, b)
+		return a.id < b.id
+	end)
+	local ranked, start, stoppedEarly, seen = { }, GetTime(), false, { }
+	for _, node in ipairs(candidates) do
+		if GetTime() - start > RANK_TIME_LIMIT then
+			stoppedEarly = true
+			break
+		end
+		if not seen[node.dn] then
+			seen[node.dn] = true
+			local gain = readPowerStat(calcFunc({ repSlotName = slotName, repItem = withAnoint(item, node, enchantSlot) }), powerStat) - base
+			if gain ~= 0 then
+				local entry = describeNode(node, true)
+				ranked[#ranked + 1] = { name = entry.name, id = entry.id, gain = gain, gainPercent = percentOf(gain, base), stats = entry.stats }
+			end
+		end
+	end
+	table.sort(ranked, function(a, b)
+		return a.gain > b.gain
+	end)
+	local limit = math.max(1, math.min(tonumber(options.limit) or 15, 100))
+	for index = #ranked, limit + 1, -1 do
+		ranked[index] = nil
+	end
+	return {
+		stat = powerStat.stat, item = Adapter.Plain(item.name), currentAnoints = currentAnoints(item),
+		withoutAnoint = base, notablesChecked = #candidates, stoppedEarly = stoppedEarly or nil, notables = ranked,
+	}
+end
+
+--- Jewel sockets on the passive tree: allocated ones first, then the nearest.
+function Adapter.ListJewelSockets(limit)
+	local build = Adapter.GetBuild()
+	local sockets = { }
+	for nodeId, slot in pairs(build.itemsTab.sockets) do
+		local node = build.spec.nodes[nodeId]
+		if node and (node.alloc or node.path) then
+			local jewel = build.itemsTab.items[slot.selItemId]
+			sockets[#sockets + 1] = {
+				slot = slot.slotName,
+				nodeId = nodeId,
+				allocated = node.alloc and true or false,
+				pointsToReach = not node.alloc and #node.path or nil,
+				jewel = jewel and Adapter.Plain(jewel.name) or nil,
+				jewelId = jewel and jewel.id or nil,
+			}
+		end
+	end
+	table.sort(sockets, function(a, b)
+		if a.allocated ~= b.allocated then
+			return a.allocated
+		end
+		if (a.pointsToReach or 0) ~= (b.pointsToReach or 0) then
+			return (a.pointsToReach or 0) < (b.pointsToReach or 0)
+		end
+		return a.nodeId < b.nodeId
+	end)
+	limit = math.max(1, math.min(tonumber(limit) or 20, 100))
+	for index = #sockets, limit + 1, -1 do
+		sockets[index] = nil
+	end
+	return sockets
+end
+
+--- Modifiers that can roll on an item base (or on an item in the build), for writing a rare by hand.
+function Adapter.SearchAffixes(base, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local item
+	if tonumber(base) then
+		item = getItem(build, base)
+	else
+		item = new("Item"):Item("Rarity: Rare\nNew Item\n" .. tostring(base))
+		if not item.base then
+			error("Unknown item base '" .. tostring(base) .. "'. Give the exact base name, e.g. Sapphire Ring", 0)
+		end
+	end
+	if not item.affixes then
+		error(Adapter.Plain(item.name) .. " has no modifier list", 0)
+	end
+	local words = queryWords(options.query)
+	local wantedType = options.type and tostring(options.type):lower() or nil
+	local maxLevel = tonumber(options.maxLevel)
+	local found = { }
+	for modId, mod in pairs(item.affixes) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and (not wantedType or mod.type:lower() == wantedType)
+			and (not maxLevel or (mod.level or 0) <= maxLevel) and item:GetModSpawnWeight(mod) > 0 then
+			local lines = { }
+			for _, line in ipairs(mod) do
+				lines[#lines + 1] = Adapter.Plain(line)
+			end
+			if hasAllWords((table.concat(lines, " ") .. " " .. (mod.affix or "") .. " " .. (mod.group or "")):lower(), words) then
+				found[#found + 1] = { id = modId, type = mod.type, name = mod.affix, group = mod.group, itemLevel = mod.level, lines = lines }
+			end
+		end
+	end
+	-- Strongest tier of each modifier first
+	table.sort(found, function(a, b)
+		if a.group ~= b.group then
+			return tostring(a.group) < tostring(b.group)
+		end
+		return (a.itemLevel or 0) > (b.itemLevel or 0)
+	end)
+	if options.bestTierOnly ~= false then
+		local best, seen = { }, { }
+		for _, entry in ipairs(found) do
+			local key = entry.type .. ":" .. tostring(entry.group)
+			if not seen[key] then
+				seen[key] = true
+				best[#best + 1] = entry
+			end
+		end
+		found = best
+	end
+	local limit = math.max(1, math.min(tonumber(options.limit) or 60, 300))
+	local total = #found
+	for index = #found, limit + 1, -1 do
+		found[index] = nil
+	end
+	return { base = item.baseName, type = item.type, total = total, modifiers = found }
+end
+
+--- Writes each loadout as a .build file for the game's own Build Planner, in the game's folder.
+function Adapter.ExportBuildPlanner(name, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local exporter = require("Modules.BuildExportPoE2")
+	name = tostring(name or build.buildName or "Unnamed Build")
+	local metadata = {
+		name = name,
+		author = tostring(options.author or "Author"),
+		description = tostring(options.description or ""),
+		useGeneratedItemText = options.itemNotes ~= false,
+	}
+	local function setId(kind, loadoutName)
+		local info = SET_KINDS[kind]
+		local tab = info.tab(build)
+		if hasSet(build, kind, loadoutName) then
+			return tab[info.order][findSet(build, kind, loadoutName)]
+		end
+		return tab[info.active]
+	end
+	local specList = build.treeTab.specList
+	local written = { }
+	for index, spec in ipairs(specList) do
+		local loadoutName = spec.title or "Default"
+		local path = exporter.BuildPath(name, spec.treeVersion)
+		if #specList > 1 then
+			path = exporter.LoadoutPath(exporter.BuildPath(name), loadoutName, spec.treeVersion)
+		end
+		local existing = io.open(path, "r")
+		if existing then
+			existing:close()
+			if not options.overwrite then
+				error("'" .. path .. "' already exists. Pass overwrite=true to replace it", 0)
+			end
+		end
+		local ok, err = exporter.WriteFile(build, path, metadata, {
+			specIndex = index, skillSetId = setId("skills", loadoutName), itemSetId = setId("items", loadoutName),
+		})
+		if not ok then
+			error("Could not write '" .. path .. "': " .. tostring(err), 0)
+		end
+		written[#written + 1] = { loadout = loadoutName, file = path }
+	end
+	return written
+end
+
 return Adapter

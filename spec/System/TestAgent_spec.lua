@@ -216,6 +216,21 @@ describe("TestAgent", function()
 		assert.is_truthy(call("get_build_guide").guide:find("check_build", 1, true))
 	end)
 
+	it("handles runes, anoints, jewel sockets and affixes", function()
+		local ring = call("search_affixes", { base = "Sapphire Ring", query = "resistance" })
+		assert.is_true(#ring.modifiers > 0)
+		callExpectingError("search_affixes", { base = "No Such Base" })
+		assert.is_table(call("list_jewel_sockets").sockets)
+		local added = call("add_item", { text = "Rarity: Rare\nTest Plate\nFur Plate\n+50 to maximum Life" }).item
+		local socketed = call("set_runes", { item = added.id, sockets = 2 })
+		assert.are.equals(2, socketed.sockets)
+		local choices = call("list_runes", { item = added.id }).choices
+		assert.is_true(#choices > 0)
+		assert.are.equals(choices[1].name, call("set_runes", { item = added.id, runes = { choices[1].name } }).runes[1])
+		callExpectingError("set_runes", { item = added.id, runes = { "Not A Rune" } })
+		assert.is_table(call("rank_runes", { item = added.id, stat = "Life", socket = 2 }).runes)
+	end)
+
 	it("compares the open build with another build", function()
 		call("set_class", { class = "Monk" })
 		call("set_level", { level = 50 })
