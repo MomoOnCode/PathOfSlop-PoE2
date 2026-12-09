@@ -421,7 +421,16 @@ function Adapter.IsUnsaved()
 	return Adapter.HasBuild() and main.modes["BUILD"].unsaved and true or false
 end
 
+--- Tells PoB not to write the open build to disk as it is replaced. Run from source, PoB saves
+--- a build whenever it closes it, which would turn "discard unsaved changes" into a save.
+local function leaveWithoutSaving()
+	if Adapter.HasBuild() then
+		main.modes["BUILD"].abortSave = true
+	end
+end
+
 function Adapter.OpenNewBuild()
+	leaveWithoutSaving()
 	main:SetMode("BUILD", false, "Unnamed build")
 end
 
@@ -431,6 +440,7 @@ function Adapter.OpenBuildXML(xmlText, name)
 	if errMsg or not dbXML or not dbXML[1] or dbXML[1].elem ~= "PathOfBuilding2" then
 		error("That is not a Path of Building (PoE2) build" .. (errMsg and (": " .. tostring(errMsg)) or ""), 0)
 	end
+	leaveWithoutSaving()
 	main:SetMode("BUILD", false, name or "Imported build", xmlText)
 end
 
@@ -493,6 +503,7 @@ function Adapter.OpenBuildFile(name)
 	if not fileExists(path) then
 		error("No build file at " .. path, 0)
 	end
+	leaveWithoutSaving()
 	main:SetMode("BUILD", path, buildName)
 	return path
 end
