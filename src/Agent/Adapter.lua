@@ -853,7 +853,7 @@ function Adapter.DeallocateNode(idOrName)
 	end
 	local removed = { }
 	for _, depNode in ipairs(node.depends) do
-		removed[#removed + 1] = { id = depNode.id, name = depNode.dn }
+		removed[#removed + 1] = { id = depNode.id, name = depNode.dn, type = depNode.type }
 	end
 	spec:DeallocNode(node)
 	spec:AddUndoState()
@@ -2185,6 +2185,18 @@ function Adapter.RankNodes(options)
 	local base = readPowerStat(calcBase, powerStat)
 	local maxDistance = math.max(1, math.min(tonumber(options.maxDistance) or 3, 10))
 	local wantedType = options.type and tostring(options.type):lower() or nil
+	local allowed = options.withinLoadout and Adapter.LoadoutNodeIds(options.withinLoadout) or nil
+	local function pathAllowed(node)
+		if not allowed then
+			return true
+		end
+		for _, member in ipairs(node.path) do
+			if not allowed[member.id] then
+				return false
+			end
+		end
+		return true
+	end
 	local candidates = { }
 	for _, node in pairs(spec.nodes) do
 		local typeName = node.isAttribute and "Attribute" or node.type
@@ -2195,7 +2207,7 @@ function Adapter.RankNodes(options)
 				if node.alloc and node.depends and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
 					candidates[#candidates + 1] = node
 				end
-			elseif not node.alloc and node.path and #node.path <= maxDistance then
+			elseif not node.alloc and node.path and #node.path <= maxDistance and pathAllowed(node) then
 				candidates[#candidates + 1] = node
 			end
 		end
@@ -2468,12 +2480,14 @@ function Adapter.CheckBuild()
 	-- Passive points
 	local used, ascendancyUsed, _, _, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
 	local normalUsed = used - math.min(weaponSet1 or 0, weaponSet2 or 0)
-	local maxAtHundred = 99 + (build.maxWeaponSets or 0) + number("ExtraPoints")
-	local available = math.max(0, maxAtHundred - (100 - build.characterLevel))
+	local questPoints, questPointsTotal = Adapter.QuestPointsAtLevel(build.characterLevel)
+	local available = math.max(0, build.characterLevel - 1 + questPoints + number("ExtraPoints"))
 	local points = {
 		level = build.characterLevel,
 		passivePointsUsed = normalUsed,
 		passivePointsAvailable = available,
+		questPassivePointsCounted = questPoints,
+		questPassivePointsTotal = questPointsTotal,
 		ascendancyPointsUsed = ascendancyUsed,
 		ascendancyPointsMax = 8,
 		weaponSet1PointsUsed = weaponSet1,
@@ -2482,7 +2496,7 @@ function Adapter.CheckBuild()
 	if normalUsed > available then
 		problem("%d passive points are allocated but a level %d character has about %d", normalUsed, build.characterLevel, available)
 	elseif normalUsed < available then
-		note("%d passive points are unspent at level %d (assuming every quest point)", available - normalUsed, build.characterLevel)
+		note("%d passive points are unspent at level %d (counting the %d quest points from zones up to that level)", available - normalUsed, build.characterLevel, questPoints)
 	end
 	if ascendancyUsed < 8 then
 		note("%d of 8 ascendancy points are used", ascendancyUsed)
@@ -3330,13 +3344,14 @@ function Adapter.GetPointBudget()
 	local build = Adapter.GetBuild()
 	local used, ascendancyUsed, _, _, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
 	local output = build.calcsTab and build.calcsTab.mainOutput or { }
-	local maxAtHundred = 99 + (build.maxWeaponSets or 0) + (tonumber(output.ExtraPoints) or 0)
 	local normalUsed = used - math.min(weaponSet1 or 0, weaponSet2 or 0)
-	local available = math.max(0, maxAtHundred - (100 - build.characterLevel))
+	local questPoints = Adapter.QuestPointsAtLevel(build.characterLevel)
+	local available = math.max(0, build.characterLevel - 1 + questPoints + (tonumber(output.ExtraPoints) or 0))
 	return {
 		level = build.characterLevel,
 		passivePointsUsed = normalUsed,
 		passivePointsAvailable = available,
+		questPassivePointsCounted = questPoints,
 		passivePointsLeft = available - normalUsed,
 		ascendancyPointsUsed = ascendancyUsed,
 		weaponSet1PointsUsed = weaponSet1,
@@ -3351,7 +3366,7 @@ end
 function Adapter.GetProgressionStages()
 	local build = Adapter.GetBuild()
 	local stages, byName = { }, { }
-	local weaponSetPoints = 0
+	local questPoints = 0
 	for _, quest in ipairs(build.data.questRewards) do
 		local name = quest.Description or ("Act " .. tostring(quest.Act))
 		if quest.Type == "Cruel" then
@@ -3375,10 +3390,11 @@ function Adapter.GetProgressionStages()
 			reward.gives = Adapter.Plain(quest.Stat or "")
 		end
 		if quest.questPoints then
-			weaponSetPoints = weaponSetPoints + quest.questPoints
+			questPoints = questPoints + quest.questPoints
+			reward.passivePoints = quest.questPoints
 		end
 		stage.rewards[#stage.rewards + 1] = reward
-		stage.weaponSetPointsByEnd = weaponSetPoints
+		stage.questPassivePointsByEnd = questPoints
 	end
 	local penalties = { }
 	for _, varData in ipairs(configVars()) do
@@ -3392,6 +3408,8 @@ function Adapter.GetProgressionStages()
 		stages = stages,
 		resistancePenaltySettings = penalties,
 		passivePointsFromLevels = "one per character level after the first",
+		questPassivePoints = "The game words these as Weapon Set Passive Skill Points. They are the only passive points quests give: each is an ordinary passive point that may instead be spent on a node only one weapon set uses. Points at a level = level - 1 + the quest points collected so far.",
+		ascendancyTiming = "Not in Path of Building's data. Look up when each ascendancy trial becomes available for the current patch.",
 		ascendancyPointsMax = 8,
 	}
 end
@@ -3593,6 +3611,237 @@ function Adapter.GetWeaponSets()
 		set2 = { mainHand = slotItem("Weapon 1 Swap"), offHand = slotItem("Weapon 2 Swap"), slots = { "Weapon 1 Swap", "Weapon 2 Swap" }, passivePoints = weaponSet2 },
 		skillGroups = groups,
 	}
+end
+
+-- Stage bookkeeping ------------------------------------------------------------------------
+
+--- Lines the loadout tools keep in the notes. Replacing the notes must not lose them.
+Adapter.NOTE_MARKS = { "Respec stage: ", "Stage level: " }
+
+local function isNoteMark(line)
+	for _, prefix in ipairs(Adapter.NOTE_MARKS) do
+		if line:sub(1, #prefix) == prefix then
+			return true
+		end
+	end
+	return false
+end
+
+--- Replaces the notes but carries over the loadout tools' own lines when the new text lacks them.
+function Adapter.SetNotesKeepingMarks(text)
+	text = tostring(text or "")
+	local present = { }
+	for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+		present[line] = true
+	end
+	local kept = { }
+	for line in (Adapter.GetNotes() .. "\n"):gmatch("(.-)\r?\n") do
+		if isNoteMark(line) and not present[line] then
+			kept[#kept + 1] = line
+		end
+	end
+	if #kept > 0 then
+		text = text:gsub("%s+$", "") .. "\n\n" .. table.concat(kept, "\n")
+	end
+	Adapter.SetNotes(text)
+	return text, #kept
+end
+
+--- Passive points from campaign quests that a character of this level has probably collected:
+--- those whose zone is at or below the character's level.
+function Adapter.QuestPointsAtLevel(level)
+	local points, total = 0, 0
+	for _, quest in ipairs(Adapter.GetBuild().data.questRewards) do
+		if quest.questPoints then
+			total = total + quest.questPoints
+			if (quest.AreaLevel or 0) <= level then
+				points = points + quest.questPoints
+			end
+		end
+	end
+	return points, total
+end
+
+--- Sets the campaign's permanent rewards in the active config set to what a character of this
+--- level has probably collected: rewards from zones at or below the level are on, later ones off.
+function Adapter.SetCampaignProgress(level)
+	local build = Adapter.GetBuild()
+	level = tonumber(level) or build.characterLevel
+	local configTab = build.configTab
+	local input = configTab.configSets[configTab.activeConfigSetId].input
+	local known = { }
+	for _, varData in ipairs(configVars()) do
+		if varData.var then
+			known[varData.var] = varData
+		end
+	end
+	local on, off, choices = { }, { }, { }
+	for _, quest in ipairs(build.data.questRewards) do
+		local key = "quest" .. tostring(quest.Description) .. tostring(quest.Area) .. tostring(quest.Info)
+		local varData = quest.useConfig ~= false and known[key]
+		if varData then
+			local reached = (quest.AreaLevel or 0) <= level
+			local label = quest.Description .. ": " .. quest.Area .. " (" .. quest.Info .. ", zone level " .. tostring(quest.AreaLevel) .. ")"
+			if varData.type == "check" then
+				input[key] = reached
+				local list = reached and on or off
+				list[#list + 1] = label .. " - " .. Adapter.Plain(quest.Stat or "")
+			elseif varData.type == "list" then
+				if not reached then
+					input[key] = "None"
+					off[#off + 1] = label .. " - a choice"
+				else
+					local options = { }
+					for index, option in ipairs(quest.Options or { }) do
+						options[index] = (Adapter.Plain(option):gsub("%s+", " "))
+					end
+					choices[#choices + 1] = {
+						option = key,
+						reward = label,
+						chosen = (input[key] and input[key] ~= "None") and (Adapter.Plain(input[key]):gsub("%s+", " ")) or nil,
+						chooseOne = options,
+					}
+				end
+			end
+		end
+	end
+	configTab:UpdateControls()
+	configTab:AddUndoState()
+	configTab:BuildModList()
+	build.buildFlag = true
+	local questPoints, questPointsTotal = Adapter.QuestPointsAtLevel(level)
+	return {
+		level = level,
+		collected = on,
+		notYet = off,
+		choices = choices,
+		questPassivePoints = questPoints,
+		questPassivePointsTotal = questPointsTotal,
+		note = "Based on zone levels: a reward counts as collected when its zone is at or below the character's level. Choices marked without 'chosen' are set with set_config_option.",
+	}
+end
+
+--- Moves a loadout to a position in the order (1 is first). The stage order is the order
+--- check_progression walks.
+function Adapter.MoveLoadout(name, position)
+	local build = Adapter.GetBuild()
+	local treeTab = build.treeTab
+	local from = findSet(build, "tree", name)
+	local count = #treeTab.specList
+	position = math.max(1, math.min(tonumber(position) or count, count))
+	local activeSpec = treeTab.specList[treeTab.activeSpec]
+	local spec = table.remove(treeTab.specList, from)
+	table.insert(treeTab.specList, position, spec)
+	for index, candidate in ipairs(treeTab.specList) do
+		if candidate == activeSpec then
+			treeTab.activeSpec = index
+		end
+	end
+	-- Put the same-named sets in the same relative order
+	for _, kind in ipairs(OTHER_KINDS) do
+		local info = SET_KINDS[kind]
+		local tab = info.tab(build)
+		local rank = { }
+		for index, candidate in ipairs(treeTab.specList) do
+			rank[candidate.title or "Default"] = index
+		end
+		local order = tab[info.order]
+		local original = { }
+		for index, id in ipairs(order) do
+			original[id] = index
+		end
+		table.sort(order, function(a, b)
+			local rankA = rank[tab[info.sets][a].title or "Default"] or (count + original[a])
+			local rankB = rank[tab[info.sets][b].title or "Default"] or (count + original[b])
+			if rankA ~= rankB then
+				return rankA < rankB
+			end
+			return original[a] < original[b]
+		end)
+		tab.modFlag = true
+	end
+	treeTab.modFlag = true
+	build.modFlag = true
+	build:SyncLoadouts()
+end
+
+--- The nodes deallocating this node would remove, itself included.
+function Adapter.DeallocatePreview(idOrName)
+	local node = Adapter.FindNode(idOrName)
+	if not node.alloc then
+		error(node.dn .. " is not allocated", 0)
+	end
+	local removed = { }
+	for _, depNode in ipairs(node.depends) do
+		removed[#removed + 1] = { id = depNode.id, name = depNode.dn, type = depNode.type }
+	end
+	return removed
+end
+
+--- Ids of the nodes allocated in a loadout's tree.
+function Adapter.LoadoutNodeIds(name)
+	local build = Adapter.GetBuild()
+	local spec = build.treeTab.specList[findSet(build, "tree", name)]
+	local ids = { }
+	for id in pairs(allocatedNodes(spec)) do
+		ids[id] = true
+	end
+	return ids
+end
+
+--- Lines of one kind kept in the notes, as loadout name -> value.
+function Adapter.ReadStageMarks(prefix)
+	local marks = { }
+	for line in (Adapter.GetNotes() .. "\n"):gmatch("(.-)\r?\n") do
+		if line:sub(1, #prefix) == prefix then
+			local name, value = line:sub(#prefix + 1):match("^(.-)%s*|%s*(.*)$")
+			if name then
+				marks[name] = value
+			end
+		end
+	end
+	return marks
+end
+
+--- Rewrites one loadout's line of one kind. A nil value removes it; newName renames it.
+function Adapter.WriteStageMark(prefix, name, value, newName)
+	local kept = { }
+	local oldValue
+	for line in (Adapter.GetNotes() .. "\n"):gmatch("(.-)\r?\n") do
+		local lineName = line:sub(1, #prefix) == prefix and line:sub(#prefix + 1):match("^(.-)%s*|")
+		if lineName == name then
+			oldValue = line:match("|%s*(.*)$")
+		else
+			kept[#kept + 1] = line
+		end
+	end
+	while kept[#kept] == "" do
+		kept[#kept] = nil
+	end
+	if newName then
+		value = oldValue
+		name = newName
+	end
+	if value then
+		kept[#kept + 1] = prefix .. name .. " | " .. tostring(value)
+	end
+	Adapter.SetNotes(table.concat(kept, "\n"))
+end
+
+local LEVEL_PREFIX = "Stage level: "
+
+function Adapter.GetStageLevel(name)
+	return tonumber(Adapter.ReadStageMarks(LEVEL_PREFIX)[name])
+end
+
+--- Remembers the level a loadout is built for. Without force it only does so once the build
+--- has more than one loadout, so a single-stage build's notes stay clean.
+function Adapter.RecordStageLevel(name, level, force)
+	local build = Adapter.GetBuild()
+	name = name or Adapter.GetActiveLoadoutName()
+	if force or #build.treeTab.specList > 1 or next(Adapter.ReadStageMarks(LEVEL_PREFIX)) then
+		Adapter.WriteStageMark(LEVEL_PREFIX, name, math.floor(tonumber(level) or build.characterLevel))
+	end
 end
 
 return Adapter

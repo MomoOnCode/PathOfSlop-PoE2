@@ -42,6 +42,7 @@ register({
 		max_distance = schema.integer("Furthest node to consider, in points needed to reach it. Default 3, at most 10. Larger is slower."),
 		type = schema.string("Only this kind of node.", { "Normal", "Notable", "Keystone", "Attribute", "Socket" }),
 		allocated = schema.boolean("Rank allocated nodes by what they are worth instead."),
+		within_loadout = schema.string("Only nodes that a named loadout's tree has, reached through nodes it has. Use the next stage's name when filling an earlier stage, so nothing picked has to be refunded later."),
 		limit = schema.integer("How many to return. Default 15."),
 	}),
 	readOnly = true,
@@ -51,6 +52,7 @@ register({
 			maxDistance = args.max_distance,
 			type = args.type,
 			allocated = args.allocated,
+			withinLoadout = args.within_loadout,
 			limit = args.limit,
 		})
 	end,

@@ -56,9 +56,22 @@ register({
 
 register({
 	name = "deallocate_node",
-	description = "Deallocate a passive node. Nodes that only connect to the tree through it are removed too, and are listed in the result.",
-	inputSchema = schema.input({ node = nodeParam }, { "node" }),
+	description = "Deallocate a passive node. Nodes that only connect to the tree through it are removed too, and are listed in the result. If that would remove more than 3 other nodes, nothing happens and the list is returned; pass confirm=true to go ahead. dry_run=true only lists.",
+	inputSchema = schema.input({
+		node = nodeParam,
+		confirm = schema.boolean("Go ahead even when more than 3 other nodes would be removed with it."),
+		dry_run = schema.boolean("Only list what would be removed."),
+	}, { "node" }),
 	handler = function(args)
+		local wouldRemove = adapter.DeallocatePreview(args.node)
+		if args.dry_run or (#wouldRemove > 4 and args.confirm ~= true) then
+			return {
+				done = false,
+				wouldRemove = wouldRemove,
+				count = #wouldRemove,
+				message = args.dry_run and "Nothing was changed." or ("Nothing was changed: this would remove " .. #wouldRemove .. " nodes. Pass confirm=true to do it."),
+			}
+		end
 		return change(function()
 			local removed = adapter.DeallocateNode(args.node)
 			local result = adapter.GetPointCounts()

@@ -148,11 +148,19 @@ register({
 
 register({
 	name = "set_level",
-	description = "Set the character level (1 to 100).",
-	inputSchema = schema.input({ level = schema.integer("Character level.") }, { "level" }),
+	description = "Set the character level (1 to 100). The level belongs to the whole build, not to a loadout: for a staged guide give each loadout its level with create_loadout or set_active_loadout, which remember it and restore it on every switch. campaign_rewards=true also sets the permanent quest rewards to what a character of that level has collected.",
+	inputSchema = schema.input({
+		level = schema.integer("Character level."),
+		campaign_rewards = schema.boolean("Also set the campaign's permanent rewards to match this level, as set_campaign_progress does."),
+	}, { "level" }),
 	handler = function(args)
 		return change(function()
 			adapter.SetLevel(args.level)
+			adapter.RecordStageLevel(nil, args.level)
+			if args.campaign_rewards then
+				return { campaign = adapter.SetCampaignProgress(args.level), points = adapter.GetPointBudget() }
+			end
+			return { points = adapter.GetPointBudget() }
 		end)
 	end,
 })
@@ -195,7 +203,7 @@ register({
 
 register({
 	name = "set_notes",
-	description = "Replace the text of the build's Notes tab. Set append to add to the end instead. The notes are the written guide that travels with the build: get_build_guide lists the sections they should have (what the build needs and when, stage-by-stage priorities, ascendancy order and timing, gear priorities, upgrade order, search strings, the move to endgame).",
+	description = "Replace the text of the build's Notes tab. Set append to add to the end instead. Lines the loadout tools keep in the notes ('Respec stage:' and 'Stage level:') are carried over to the end of the new text. The notes are the written guide that travels with the build: get_build_guide lists the sections they should have (what the build needs and when, stage-by-stage priorities, ascendancy order and timing, gear priorities, upgrade order, search strings, the move to endgame).",
 	inputSchema = schema.input({
 		notes = schema.string("The notes text."),
 		append = schema.boolean("Add to the end of the existing notes instead of replacing them."),
@@ -206,7 +214,7 @@ register({
 			local existing = adapter.GetNotes()
 			text = existing .. ((existing ~= "" and not existing:match("\n$")) and "\n" or "") .. text
 		end
-		adapter.SetNotes(text)
-		return { length = #text }
+		local written, marksKept = adapter.SetNotesKeepingMarks(text)
+		return { length = #written, stageLinesKept = marksKept > 0 and marksKept or nil }
 	end,
 })

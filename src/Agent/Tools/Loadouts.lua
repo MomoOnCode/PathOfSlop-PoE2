@@ -11,44 +11,30 @@ local api = ...
 local register, adapter, schema, change = api.register, api.adapter, api.schema, api.change
 
 local RESPEC_PREFIX = "Respec stage: "
+local LEVEL_PREFIX = "Stage level: "
 
---- Respec stages recorded in the notes, as name -> reason.
 local function readRespecStages()
-	local stages = { }
-	for line in (adapter.GetNotes() .. "\n"):gmatch("(.-)\r?\n") do
-		if line:sub(1, #RESPEC_PREFIX) == RESPEC_PREFIX then
-			local name, reason = line:sub(#RESPEC_PREFIX + 1):match("^(.-)%s*|%s*(.*)$")
-			if name then
-				stages[name] = reason
-			end
-		end
-	end
-	return stages
+	return adapter.ReadStageMarks(RESPEC_PREFIX)
 end
 
---- Rewrites the respec line for one loadout. A nil reason removes it; newName renames it.
 local function writeRespecStage(name, reason, newName)
-	local kept = { }
-	local oldReason
-	for line in (adapter.GetNotes() .. "\n"):gmatch("(.-)\r?\n") do
-		local lineName = line:sub(1, #RESPEC_PREFIX) == RESPEC_PREFIX and line:sub(#RESPEC_PREFIX + 1):match("^(.-)%s*|")
-		if lineName == name then
-			oldReason = line:match("|%s*(.*)$")
-		else
-			kept[#kept + 1] = line
+	adapter.WriteStageMark(RESPEC_PREFIX, name, reason, newName)
+end
+
+--- Loadouts with the respec mark and the level each is built for.
+local function listLoadouts()
+	local loadouts = adapter.ListLoadouts()
+	local respecStages = readRespecStages()
+	local levels = adapter.ReadStageMarks(LEVEL_PREFIX)
+	for index, loadout in ipairs(loadouts) do
+		loadout.position = index
+		loadout.level = tonumber(levels[loadout.name])
+		if respecStages[loadout.name] then
+			loadout.respecStage = true
+			loadout.respecReason = respecStages[loadout.name]
 		end
 	end
-	while kept[#kept] == "" do
-		kept[#kept] = nil
-	end
-	if newName then
-		reason = oldReason
-		name = newName
-	end
-	if reason then
-		kept[#kept + 1] = RESPEC_PREFIX .. name .. " | " .. reason
-	end
-	adapter.SetNotes(table.concat(kept, "\n"))
+	return loadouts
 end
 
 --- Checks every stage against the one before it, in loadout order.
@@ -58,7 +44,7 @@ local function checkProgression()
 	local stages = { }
 	local problems = 0
 	for index, loadout in ipairs(loadouts) do
-		local stage = { name = loadout.name, passivePointsUsed = loadout.passivePointsUsed }
+		local stage = { name = loadout.name, level = adapter.GetStageLevel(loadout.name), passivePointsUsed = loadout.passivePointsUsed }
 		if index > 1 then
 			local previous = loadouts[index - 1].name
 			local missing = adapter.CompareLoadoutTrees(previous, loadout.name)
@@ -88,15 +74,7 @@ register({
 	inputSchema = schema.input({ }),
 	readOnly = true,
 	handler = function(args)
-		local loadouts = adapter.ListLoadouts()
-		local respecStages = readRespecStages()
-		for _, loadout in ipairs(loadouts) do
-			if respecStages[loadout.name] then
-				loadout.respecStage = true
-				loadout.respecReason = respecStages[loadout.name]
-			end
-		end
-		return { loadouts = loadouts }
+		return { loadouts = listLoadouts() }
 	end,
 })
 
@@ -108,27 +86,55 @@ register({
 		copy_from = schema.string("Loadout to copy. Default is the active loadout."),
 		empty = schema.boolean("Start with an empty tree and empty item, skill and config sets."),
 		respec_reason = schema.string("Mark this stage as a planned respec, with the reason. Its tree may then drop nodes from the previous stage."),
+		level = schema.integer("Character level this stage is built for. Sets the level, remembers it for this loadout, and sets the campaign's permanent rewards to what a character of that level has collected."),
+		position = schema.integer("Where to put it in the stage order (1 is first). Default is the end."),
 	}, { "name" }),
 	handler = function(args)
 		return change(function()
-			local source = not args.empty and (args.copy_from or adapter.GetActiveLoadoutName()) or nil
-			adapter.CreateLoadout(args.name, source)
-			if type(args.respec_reason) == "string" and args.respec_reason ~= "" then
-				writeRespecStage(adapter.GetActiveLoadoutName(), args.respec_reason)
+			local previous = adapter.GetActiveLoadoutName()
+			if previous and not adapter.GetStageLevel(previous) then
+				adapter.RecordStageLevel(previous, nil, true)
 			end
-			return { active = adapter.GetActiveLoadoutName(), copiedFrom = source, loadouts = adapter.ListLoadouts() }
+			local source = not args.empty and (args.copy_from or previous) or nil
+			adapter.CreateLoadout(args.name, source)
+			local name = adapter.GetActiveLoadoutName()
+			if type(args.respec_reason) == "string" and args.respec_reason ~= "" then
+				writeRespecStage(name, args.respec_reason)
+			end
+			if args.position then
+				adapter.MoveLoadout(name, args.position)
+			end
+			local campaign
+			if args.level then
+				adapter.SetLevel(args.level)
+				campaign = adapter.SetCampaignProgress(args.level)
+			end
+			adapter.RecordStageLevel(name, args.level, true)
+			return { active = name, copiedFrom = source, level = adapter.GetStageLevel(name), campaign = campaign, points = adapter.GetPointBudget(), loadouts = listLoadouts() }
 		end)
 	end,
 })
 
 register({
 	name = "set_active_loadout",
-	description = "Switch the window to another loadout. Edits then apply to that loadout's tree, items, skills and config.",
-	inputSchema = schema.input({ name = schema.string("Loadout name.") }, { "name" }),
+	description = "Switch the window to another loadout. Edits then apply to that loadout's tree, items, skills and config. The character level is set to the level remembered for that loadout, so the stats returned are for the right level; pass level to change it.",
+	inputSchema = schema.input({
+		name = schema.string("Loadout name."),
+		level = schema.integer("Character level this stage is built for. Remembered for the loadout."),
+	}, { "name" }),
 	handler = function(args)
 		return change(function()
+			local previous = adapter.GetActiveLoadoutName()
+			if previous and previous ~= args.name and not adapter.GetStageLevel(previous) then
+				adapter.RecordStageLevel(previous, nil, true)
+			end
 			adapter.SetActiveLoadout(args.name)
-			return { active = adapter.GetActiveLoadoutName() }
+			local level = args.level or adapter.GetStageLevel(args.name)
+			if level then
+				adapter.SetLevel(level)
+				adapter.RecordStageLevel(args.name, level, true)
+			end
+			return { active = adapter.GetActiveLoadoutName(), level = level, levelNote = not level and "No level is remembered for this loadout; the build's level was left as it was." or nil, points = adapter.GetPointBudget() }
 		end)
 	end,
 })
@@ -143,7 +149,8 @@ register({
 	handler = function(args)
 		local newName = adapter.RenameLoadout(args.name, args.new_name)
 		writeRespecStage(args.name, nil, newName)
-		return { loadouts = adapter.ListLoadouts() }
+		adapter.WriteStageMark(LEVEL_PREFIX, args.name, nil, newName)
+		return { loadouts = listLoadouts() }
 	end,
 })
 
@@ -161,7 +168,8 @@ register({
 		return change(function()
 			local nowActive = adapter.DeleteLoadout(args.name)
 			writeRespecStage(args.name, nil)
-			return { active = nowActive, loadouts = adapter.ListLoadouts() }
+			adapter.WriteStageMark(LEVEL_PREFIX, args.name, nil)
+			return { active = nowActive, loadouts = listLoadouts() }
 		end)
 	end,
 })
@@ -198,10 +206,34 @@ register({
 
 register({
 	name = "get_progression_stages",
-	description = "The campaign timeline from Path of Building's data: for each act, the zone levels at which its permanent quest rewards are found and what each gives (spirit, resistances, life, weapon set passive points, choices), plus the elemental resistance penalty setting for each act. Use it to decide what level each leveling stage is, what the character has by then, and which rewards the notes should tell the player not to skip. It does not say when ascendancy trials happen; look that up for the current patch.",
+	description = "The campaign timeline from Path of Building's data: for each act, the zone levels at which its permanent quest rewards are found and what each gives (spirit, resistances, life, passive points, weapon set passive points, choices), plus the elemental resistance penalty setting for each act. Use it to decide what level each leveling stage is, what the character has by then, and which rewards the notes should tell the player not to skip. It does not say when ascendancy trials happen; look that up for the current patch.",
 	inputSchema = schema.input({ }),
 	readOnly = true,
 	handler = function(args)
 		return adapter.GetProgressionStages()
+	end,
+})
+
+register({
+	name = "move_loadout",
+	description = "Move a loadout to another place in the stage order (1 is first). check_progression walks the stages in this order, so use it to insert a stage between two others.",
+	inputSchema = schema.input({
+		name = schema.string("Loadout name."),
+		position = schema.integer("New position, 1 is first."),
+	}, { "name", "position" }),
+	handler = function(args)
+		adapter.MoveLoadout(args.name, args.position)
+		return { loadouts = listLoadouts(), progression = checkProgression() }
+	end,
+})
+
+register({
+	name = "set_campaign_progress",
+	description = "Set the campaign's permanent quest rewards (spirit, resistances, life and the like) in the active loadout's config to what a character of a given level has collected: rewards from zones at or below that level are turned on and later ones off. New builds start with every reward on, which overstates an early stage. Rewards that are a choice are listed for you to set. Quest passive points are not config options; check_build and the point budget count them by level.",
+	inputSchema = schema.input({ level = schema.integer("Character level. Default is the build's current level.") }),
+	handler = function(args)
+		return change(function()
+			return adapter.SetCampaignProgress(args.level)
+		end)
 	end,
 })
