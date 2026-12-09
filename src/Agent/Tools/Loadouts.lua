@@ -195,3 +195,13 @@ register({
 		return checkProgression()
 	end,
 })
+
+register({
+	name = "get_progression_stages",
+	description = "The campaign timeline from Path of Building's data: for each act, the zone levels at which its permanent quest rewards are found and what each gives (spirit, resistances, life, weapon set passive points, choices), plus the elemental resistance penalty setting for each act. Use it to decide what level each leveling stage is, what the character has by then, and which rewards the notes should tell the player not to skip. It does not say when ascendancy trials happen; look that up for the current patch.",
+	inputSchema = schema.input({ }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetProgressionStages()
+	end,
+})

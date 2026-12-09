@@ -244,6 +244,13 @@ describe("TestAgent", function()
 		callExpectingError("get_gem", { name = "No Such Gem" })
 	end)
 
+	it("returns the campaign timeline", function()
+		local timeline = call("get_progression_stages")
+		assert.is_true(#timeline.stages >= 3)
+		assert.is_true(#timeline.stages[1].rewards > 0)
+		assert.is_true(#timeline.resistancePenaltySettings > 3)
+	end)
+
 	it("compares the open build with another build", function()
 		call("set_class", { class = "Monk" })
 		call("set_level", { level = 50 })

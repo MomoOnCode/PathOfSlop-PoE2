@@ -3334,4 +3334,56 @@ function Adapter.GetPointBudget()
 	}
 end
 
+-- Campaign timeline -------------------------------------------------------------------------
+
+--- The campaign as PoB's data describes it: for each act, the zone levels its permanent quest
+--- rewards are found at and what they give, plus the resistance penalty settings.
+function Adapter.GetProgressionStages()
+	local build = Adapter.GetBuild()
+	local stages, byName = { }, { }
+	local weaponSetPoints = 0
+	for _, quest in ipairs(build.data.questRewards) do
+		local name = quest.Description or ("Act " .. tostring(quest.Act))
+		if quest.Type == "Cruel" then
+			name = name .. " (Cruel)"
+		end
+		local stage = byName[name]
+		if not stage then
+			stage = { name = name, firstRewardZoneLevel = quest.AreaLevel, lastRewardZoneLevel = quest.AreaLevel, rewards = { } }
+			byName[name] = stage
+			stages[#stages + 1] = stage
+		end
+		stage.firstRewardZoneLevel = math.min(stage.firstRewardZoneLevel, quest.AreaLevel)
+		stage.lastRewardZoneLevel = math.max(stage.lastRewardZoneLevel, quest.AreaLevel)
+		local reward = { zone = quest.Area, from = quest.Info, zoneLevel = quest.AreaLevel }
+		if quest.Options then
+			reward.chooseOne = { }
+			for index, option in ipairs(quest.Options) do
+				reward.chooseOne[index] = (Adapter.Plain(option):gsub("%s+", " "))
+			end
+		else
+			reward.gives = Adapter.Plain(quest.Stat or "")
+		end
+		if quest.questPoints then
+			weaponSetPoints = weaponSetPoints + quest.questPoints
+		end
+		stage.rewards[#stage.rewards + 1] = reward
+		stage.weaponSetPointsByEnd = weaponSetPoints
+	end
+	local penalties = { }
+	for _, varData in ipairs(configVars()) do
+		if varData.var == "resistancePenalty" then
+			for index, choice in ipairs(varData.list) do
+				penalties[index] = { value = choice.val, label = Adapter.Plain(choice.label) }
+			end
+		end
+	end
+	return {
+		stages = stages,
+		resistancePenaltySettings = penalties,
+		passivePointsFromLevels = "one per character level after the first",
+		ascendancyPointsMax = 8,
+	}
+end
+
 return Adapter
