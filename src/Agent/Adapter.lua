@@ -2445,7 +2445,7 @@ function Adapter.CheckBuild()
 		elseif not item then
 			local name = slot.slotName
 			-- Skip slots most characters cannot use: the off hand, swap weapons, a third ring, limb sockets
-			if not name:find("Swap") and name ~= "Weapon 2" and name ~= "Ring 3" and not name:find("^Arm ") and not name:find("^Leg ") then
+			if not name:find("Swap") and name ~= "Weapon 2" and name ~= "Ring 3" and not name:find("^Arm ") and not name:find("^Leg ") and not slot.parentSlot and not name:find("Socket") then
 				emptySlots[#emptySlots + 1] = name
 			end
 		elseif (item.itemSocketCount or 0) > 0 then
@@ -2491,12 +2491,17 @@ function Adapter.CheckBuild()
 		resistancePenalty = configValue(configTab, "resistancePenalty"),
 		conditionsSet = conditions,
 		fullDpsGroups = fullDps,
-		customModifiers = Adapter.GetCustomModifiers(),
+		customModifiers = { },
 	}
+	for _, block in ipairs(Adapter.GetCustomModifiers()) do
+		if block.enabled and block.text:find("%S") then
+			table.insert(assumptions.customModifiers, block)
+		end
+	end
 	if #conditions > 0 then
 		note("%d configuration options are set: each one needs a real source in the build and realistic uptime", #conditions)
 	end
-	if assumptions.customModifiers and assumptions.customModifiers ~= "" then
+	if #assumptions.customModifiers > 0 then
 		note("Custom modifiers are set and are counted in the numbers")
 	end
 	local unsupported = Adapter.GetUnsupportedMods()
