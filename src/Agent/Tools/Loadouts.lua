@@ -131,6 +131,8 @@ register({
 			local source = not args.empty and (args.copy_from or previous) or nil
 			adapter.CreateLoadout(args.name, source)
 			local name = adapter.GetActiveLoadoutName()
+			adapter.RecordStageSkill(previous)
+			adapter.RecordStageSkill(name)
 			if type(args.respec_reason) == "string" and args.respec_reason ~= "" then
 				writeRespecStage(name, args.respec_reason)
 			end
@@ -166,13 +168,17 @@ register({
 			if previous and previous ~= args.name and not adapter.GetStageLevel(previous) then
 				adapter.RecordStageLevel(previous, nil, true)
 			end
+			if previous and previous ~= args.name then
+				adapter.RecordStageSkill(previous)
+			end
 			adapter.SetActiveLoadout(args.name)
+			local mainSkill = adapter.RestoreStageSkill(args.name)
 			local level = args.level or adapter.GetStageLevel(args.name)
 			if level then
 				adapter.SetLevel(level)
 				adapter.RecordStageLevel(args.name, level, true)
 			end
-			return { active = adapter.GetActiveLoadoutName(), level = level, levelNote = not level and "No level is remembered for this loadout; the build's level was left as it was." or nil, points = adapter.GetPointBudget() }
+			return { active = adapter.GetActiveLoadoutName(), level = level, mainSkill = mainSkill, levelNote = not level and "No level is remembered for this loadout; the build's level was left as it was." or nil, points = adapter.GetPointBudget() }
 		end)
 	end,
 })
@@ -188,6 +194,7 @@ register({
 		local newName = adapter.RenameLoadout(args.name, args.new_name)
 		writeRespecStage(args.name, nil, newName)
 		adapter.WriteStageMark(LEVEL_PREFIX, args.name, nil, newName)
+		adapter.RenameStageSkill(args.name, newName)
 		return { loadouts = listLoadouts() }
 	end,
 })
@@ -207,6 +214,7 @@ register({
 			local nowActive = adapter.DeleteLoadout(args.name)
 			writeRespecStage(args.name, nil)
 			adapter.WriteStageMark(LEVEL_PREFIX, args.name, nil)
+			adapter.WriteStageMark("Stage main skill: ", args.name, nil)
 			return { active = nowActive, loadouts = listLoadouts() }
 		end)
 	end,
@@ -294,8 +302,11 @@ register({
 	}, { "a", "b" }),
 	handler = function(args)
 		local original, originalLevel = adapter.GetActiveLoadoutName(), adapter.GetPointBudget().level
+		adapter.RecordStageSkill(original)
+		local skills = { }
 		local function switch(name)
 			adapter.SetActiveLoadout(name)
+			skills[name] = adapter.RestoreStageSkill(name) or adapter.GetBuildSummary().mainSkill
 			local level = adapter.GetStageLevel(name)
 			if level then
 				adapter.SetLevel(level)
@@ -305,25 +316,34 @@ register({
 		local levelA = switch(args.a)
 		return defer(2, function()
 			adapter.EnsureCalculated()
-			local statsA = adapter.SnapshotStats()
+			local statsA, rawA = adapter.SnapshotStats()
 			local levelB = switch(args.b)
 			return defer(2, function()
 				adapter.EnsureCalculated()
-				local statsB = adapter.SnapshotStats()
+				local statsB, rawB = adapter.SnapshotStats()
 				adapter.SetActiveLoadout(original)
+				adapter.RestoreStageSkill(original)
 				adapter.SetLevel(originalLevel)
 				local names, rows = { }, { }
 				for name in pairs(statsA) do names[name] = true end
 				for name in pairs(statsB) do names[name] = true end
+				-- Headline numbers the sidebar may not be showing for this skill
+				for _, name in ipairs({ "TotalDPS", "CombinedDPS", "AverageDamage", "FullDPS", "Speed", "Life", "Mana", "EnergyShield", "Armour", "Evasion", "Spirit",
+					"PhysicalMaximumHitTaken", "FireMaximumHitTaken", "ColdMaximumHitTaken", "LightningMaximumHitTaken", "ChaosMaximumHitTaken",
+					"FireResist", "ColdResist", "LightningResist", "ChaosResist", "ManaCost", "TotalEHP" }) do
+					if rawA[name] or rawB[name] then names[name] = true end
+				end
 				for name in pairs(names) do
-					local was, is = tonumber(statsA[name]) or 0, tonumber(statsB[name]) or 0
+					-- A stat one sidebar hides is read from that stage's full output, not taken as 0
+					local was = tonumber(statsA[name]) or tonumber(rawA[name]) or 0
+					local is = tonumber(statsB[name]) or tonumber(rawB[name]) or 0
 					if was ~= is then
 						rows[#rows + 1] = { stat = name, a = math.floor(was * 100 + 0.5) / 100, b = math.floor(is * 100 + 0.5) / 100, difference = math.floor((is - was) * 100 + 0.5) / 100 }
 					end
 				end
 				table.sort(rows, function(x, y) return x.stat < y.stat end)
 				return defer(2, function()
-					return { a = args.a, levelA = levelA, b = args.b, levelB = levelB, differences = rows, active = adapter.GetActiveLoadoutName() }
+					return { a = args.a, levelA = levelA, mainSkillA = skills[args.a], b = args.b, levelB = levelB, mainSkillB = skills[args.b], differences = rows, active = adapter.GetActiveLoadoutName() }
 				end)
 			end)
 		end)

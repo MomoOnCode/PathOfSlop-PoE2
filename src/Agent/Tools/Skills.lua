@@ -114,7 +114,7 @@ register({
 
 register({
 	name = "set_main_skill",
-	description = "Choose which skill group the sidebar and calculations are about.",
+	description = "Choose which skill group the sidebar and calculations are about. The choice is remembered for the active loadout and restored when you switch back to it. To read another skill's numbers without changing the main skill, use get_skill_stats.",
 	inputSchema = schema.input({
 		group = groupParam,
 		active_skill = schema.integer("Which active skill inside the group, when it has more than one. Default keeps the current choice."),
@@ -122,6 +122,7 @@ register({
 	handler = function(args)
 		return change(function()
 			adapter.SetMainSkill(args.group, args.active_skill)
+			adapter.RecordStageSkill()
 			return { mainSkill = adapter.GetBuildSummary().mainSkill }
 		end)
 	end,
@@ -171,5 +172,15 @@ register({
 			})
 			return adapter.GetSkillOptions(args.group)
 		end)
+	end,
+})
+
+register({
+	name = "get_skill_stats",
+	description = "The numbers of one skill group (damage per second, damage per use, speed, crit, costs), worked out as if it were the main skill, without changing which skill is the main one. Use it to check a second skill, a skill on the other weapon set, or each skill in turn.",
+	inputSchema = schema.input({ group = groupParam }, { "group" }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetGroupStats(args.group)
 	end,
 })

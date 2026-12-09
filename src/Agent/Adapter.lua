@@ -30,10 +30,18 @@ function Adapter.GetPobVersion()
 	return tostring(launch.versionNumber or "unknown")
 end
 
+--- Passive points a tree uses, as the game counts them: weapon set points come in pairs (one
+--- point buys a node in each set), so only the larger set's count is added to the ordinary ones.
+function Adapter.CountPoints(spec)
+	local used, ascendancyUsed, _, sockets, weaponSet1, weaponSet2 = spec:CountAllocNodes()
+	weaponSet1, weaponSet2 = weaponSet1 or 0, weaponSet2 or 0
+	return used - math.min(weaponSet1, weaponSet2), ascendancyUsed, weaponSet1, weaponSet2, sockets
+end
+
 function Adapter.GetBuildSummary()
 	local build = Adapter.GetBuild()
 	local spec = build.spec
-	local used, ascendancyUsed = spec:CountAllocNodes()
+	local used, ascendancyUsed = Adapter.CountPoints(spec)
 	local mainGroup = build.skillsTab and build.skillsTab.socketGroupList[build.mainSocketGroup]
 	local output = build.calcsTab.mainOutput or { }
 	local stats = setmetatable({ }, { __jsontype = "object" })
@@ -783,7 +791,7 @@ end
 
 function Adapter.GetPointCounts()
 	local build = Adapter.GetBuild()
-	local used, ascendancyUsed, _, sockets, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
+	local used, ascendancyUsed, weaponSet1, weaponSet2, sockets = Adapter.CountPoints(build.spec)
 	return {
 		passivePointsUsed = used,
 		ascendancyPointsUsed = ascendancyUsed,
@@ -856,10 +864,12 @@ function Adapter.AllocateNode(idOrName, options)
 			spec:BuildAllDependsAndPaths()
 		end
 	end
-	local added = { }
-	for index = #pathIds, 1, -1 do
-		local allocNode = spec.allocNodes[pathIds[index]]
-		if allocNode and not before[allocNode.id] then
+	-- Path of Building may take another route than the shortest one (it does for weapon set
+	-- points), so list everything that is newly allocated: the expected path first, then the rest
+	local added, listed = { }, { }
+	local function list(allocNode)
+		if allocNode and not before[allocNode.id] and not listed[allocNode.id] and not HIDDEN_NODE_TYPES[allocNode.type] then
+			listed[allocNode.id] = true
 			local entry = describeNode(allocNode, false)
 			if spec.tree.nodes[allocNode.id] and spec.tree.nodes[allocNode.id].isAttribute then
 				entry.attribute = allocNode.dn
@@ -867,8 +877,21 @@ function Adapter.AllocateNode(idOrName, options)
 			added[#added + 1] = entry
 		end
 	end
+	for index = #pathIds, 1, -1 do
+		list(spec.allocNodes[pathIds[index]])
+	end
+	local others = { }
+	for id in pairs(spec.allocNodes) do
+		if not before[id] and not listed[id] then
+			others[#others + 1] = id
+		end
+	end
+	table.sort(others)
+	for _, id in ipairs(others) do
+		list(spec.allocNodes[id])
+	end
 	if #added == 0 then
-		error("Path of Building refused to allocate " .. nodeName .. " (no valid path in this weapon set mode)", 0)
+		error("Path of Building would not allocate " .. nodeName .. " as a weapon set " .. weaponSet .. " point: the way to it runs through nodes of the other weapon set, or through nodes a weapon set point cannot be (keystones, jewel sockets). Allocate the way there as ordinary points first (allocate_node without weapon_set), then the node itself with weapon_set", 0)
 	end
 	local converted = { }
 	for id, mode in pairs(modesBefore) do
@@ -1219,7 +1242,11 @@ end
 function Adapter.SetMainSkill(groupNumber, activeSkillIndex)
 	local build = Adapter.GetBuild()
 	local group = getGroup(build, groupNumber)
-	build.mainSocketGroup = tonumber(groupNumber)
+	for index, other in ipairs(build.skillsTab.socketGroupList) do
+		if other == group then
+			build.mainSocketGroup = index
+		end
+	end
 	if activeSkillIndex then
 		group.mainActiveSkill = tonumber(activeSkillIndex) or 1
 	end
@@ -2009,7 +2036,7 @@ function Adapter.ListLoadouts()
 	local loadouts = { }
 	for index, spec in ipairs(build.treeTab.specList) do
 		local name = spec.title or "Default"
-		local used, ascendancyUsed = spec:CountAllocNodes()
+		local used, ascendancyUsed = Adapter.CountPoints(spec)
 		loadouts[index] = {
 			name = name,
 			active = spec == activeSpec,
@@ -2177,6 +2204,17 @@ local function readPowerStat(output, powerStat)
 	return isFinite(value) and value or 0
 end
 
+--- Whether a line of text has a condition the calculation may be counting in full.
+local function conditionalText(text)
+	text = (" " .. tostring(text or "") .. " "):lower():gsub("per second", "")
+	for _, word in ipairs({ " if ", " while ", "recently", " against ", " within ", " per ", "further than", "closer than", " during ", " when " }) do
+		if text:find(word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 local function percentOf(gain, base)
 	if base == 0 then
 		return nil
@@ -2274,6 +2312,10 @@ function Adapter.RankNodes(options)
 	local calcFunc, calcBase = getCalculator(build)
 	local powerStat = getPowerStat(options.stat)
 	local base = readPowerStat(calcBase, powerStat)
+	local statNote
+	if not options.stat and (calcBase.CombinedDPS or 0) > 0 and calcBase.CombinedDPS == calcBase.AverageDamage and (calcBase.TotalDPS or 0) > 0 then
+		statNote = "For this skill Path of Building's CombinedDPS is the damage of one use, so this ranking does not value attack or cast speed. Rank with stat TotalDPS to count speed."
+	end
 	local maxDistance = math.max(1, math.min(tonumber(options.maxDistance) or 3, 10))
 	local wantedType = options.type and tostring(options.type):lower() or nil
 	local allowed = options.withinLoadout and Adapter.LoadoutNodeIds(options.withinLoadout) or nil
@@ -2298,7 +2340,8 @@ function Adapter.RankNodes(options)
 			and not build.calcsTab.mainEnv.grantedPassives[node.id]
 			and (not wantedType or tostring(typeName):lower() == wantedType) then
 			if options.allocated then
-				if node.alloc and node.depends and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
+				-- Only nodes near the edge: removing a trunk node removes everything behind it
+				if node.alloc and node.depends and #node.depends <= maxDistance and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
 					candidates[#candidates + 1] = node
 				end
 			elseif not node.alloc and node.path and #node.path <= maxDistance and pathAllowed(node) then
@@ -2357,9 +2400,14 @@ function Adapter.RankNodes(options)
 				end
 				entry.ownGainPercent = percentOf(readPowerStat(own, powerStat) - base, base)
 			end
-			local text = table.concat(entry.stats or { }, " "):lower()
-			if text:find(" if ", 1, true) or text:find("while ", 1, true) or text:find("recently", 1, true) or text:find(" against ", 1, true) or text:find(" within ", 1, true) or text:find(" per ", 1, true) then
+			if conditionalText(table.concat(entry.stats or { }, " ")) then
 				entry.conditional = true
+			end
+			if node.unknown or node.extra then
+				entry.hasUncalculatedLines = true
+			end
+			if entry.gain == 0 then
+				entry.gain, entry.gainPerPoint = 0, 0
 			end
 			if options.brief then
 				entry.stats = nil
@@ -2389,6 +2437,7 @@ function Adapter.RankNodes(options)
 		stat = powerStat.stat,
 		current = base,
 		nodesChecked = #candidates,
+		statNote = statNote,
 		stoppedEarly = stoppedEarly or nil,
 		nodes = ranked,
 	}
@@ -2480,6 +2529,7 @@ function Adapter.RankSupports(index, options)
 					gainPercent = percentOf(gain, base),
 					lineage = gemData.grantedEffect.isLineage or nil,
 					tier = gemData.Tier,
+					conditional = (type(gemData.grantedEffect.description) == "string" and conditionalText(Adapter.Plain(gemData.grantedEffect.description))) or nil,
 					usedInGroup = elsewhere[gemData.name],
 					description = type(gemData.grantedEffect.description) == "string" and Adapter.Plain(gemData.grantedEffect.description) or nil,
 				}
@@ -2619,7 +2669,8 @@ function Adapter.CheckBuild()
 	mana.recoveredPerSecond = mana.regenPerSecond + number("ManaLeechGainRate")
 	if mana.costPerUse > 0 and mana.costPerSecond > mana.recoveredPerSecond then
 		mana.secondsUntilEmpty = mana.unreserved / (mana.costPerSecond - mana.recoveredPerSecond)
-		note("Using the main skill without pause costs %d mana a second against %d recovered: mana lasts about %.0f seconds without a flask or another source", mana.costPerSecond, mana.recoveredPerSecond, mana.secondsUntilEmpty)
+		local report = mana.secondsUntilEmpty < 5 and problem or note
+		report("Using the main skill without pause costs %d mana a second against %d recovered: mana lasts about %.0f seconds without a flask or another source", mana.costPerSecond, mana.recoveredPerSecond, mana.secondsUntilEmpty)
 	end
 	-- Gems above the character's level
 	for index, group in ipairs(build.skillsTab.socketGroupList) do
@@ -2660,6 +2711,7 @@ function Adapter.CheckBuild()
 
 	-- Empty slots and sockets
 	local emptySlots, emptyJewelSockets, emptyRuneSockets = { }, { }, { }
+	local noSocketItems = 0
 	for _, slot in ipairs(build.itemsTab.orderedSlots) do
 		local item = build.itemsTab.items[slot.selItemId]
 		if slot.nodeId then
@@ -2672,6 +2724,8 @@ function Adapter.CheckBuild()
 			if not name:find("Swap") and name ~= "Weapon 2" and name ~= "Ring 3" and not name:find("^Arm ") and not name:find("^Leg ") and not slot.parentSlot and not name:find("Socket") then
 				emptySlots[#emptySlots + 1] = name
 			end
+		elseif (item.itemSocketCount or 0) == 0 and item.base and (tonumber(item.base.socketLimit) or 0) > 0 and not item.uniqueID then
+			noSocketItems = noSocketItems + 1
 		elseif (item.itemSocketCount or 0) > 0 then
 			local empty = 0
 			for socket = 1, item.itemSocketCount do
@@ -2692,6 +2746,9 @@ function Adapter.CheckBuild()
 	end
 	if #emptyRuneSockets > 0 then
 		note("%d item(s) have empty rune sockets", #emptyRuneSockets)
+	end
+	if noSocketItems > 0 then
+		note("%d equipped item(s) have no rune sockets though their bases can have some (set_runes sockets adds them). Fine for early leveling; later gear normally has sockets", noSocketItems)
 	end
 
 	-- What the numbers assume
@@ -3851,7 +3908,7 @@ end
 -- Stage bookkeeping ------------------------------------------------------------------------
 
 --- Lines the loadout tools keep in the notes. Replacing the notes must not lose them.
-Adapter.NOTE_MARKS = { "Respec stage: ", "Stage level: " }
+Adapter.NOTE_MARKS = { "Respec stage: ", "Stage level: ", "Stage main skill: " }
 
 local function isNoteMark(line)
 	for _, prefix in ipairs(Adapter.NOTE_MARKS) do
@@ -4089,7 +4146,9 @@ local function routeWithin(later, target)
 		local node = queue[head]
 		head = head + 1
 		for _, other in ipairs(node.linked) do
-			if cameFrom[other.id] == nil and later[other.id] and other.type ~= "Mastery" then
+			-- Stepping toward the tree: a node can hang off an ordinary node or one of its own weapon set
+			local otherMode, nodeMode = later[other.id] and (later[other.id].allocMode or 0), later[node.id] and (later[node.id].allocMode or 0) or 0
+			if cameFrom[other.id] == nil and later[other.id] and other.type ~= "Mastery" and (otherMode == 0 or otherMode == nodeMode) then
 				cameFrom[other.id] = node
 				if other.alloc then
 					root = other
@@ -4143,6 +4202,10 @@ local function allocateRoute(spec, laterSpec, route, attributeIndex)
 		end
 		spec:AllocNode(node)
 		spec:BuildAllDependsAndPaths()
+		if not spec.nodes[id].alloc then
+			spec.allocMode, spec.attributeIndex = previousMode, previousAttribute
+			error("Path of Building would not allocate " .. spec.nodes[id].dn .. " as the later tree has it", 0)
+		end
 		local entry = describeNode(spec.nodes[id], false)
 		entry.pointsToReach, entry.reachable = nil, nil
 		added[#added + 1] = entry
@@ -4200,6 +4263,11 @@ function Adapter.CopyTreeFromLoadout(loadoutName, options)
 	local later = laterSpec.allocNodes
 	local budget = tonumber(options.points) or Adapter.GetPointBudget().passivePointsLeft
 	local taken, skipped, count = { }, { }, 0
+	local startUsed = Adapter.CountPoints(spec)
+	local modesBefore = { }
+	for id, allocNode in pairs(spec.allocNodes) do
+		modesBefore[id] = allocNode.allocMode or 0
+	end
 	local function cost(route)
 		local points = 0
 		for _, id in ipairs(route) do
@@ -4213,7 +4281,8 @@ function Adapter.CopyTreeFromLoadout(loadoutName, options)
 		for _, entry in ipairs(allocateRoute(spec, laterSpec, route)) do
 			taken[#taken + 1] = entry.name
 		end
-		count = count + cost(route)
+		-- Count as the game does: weapon set points in pairs
+		count = Adapter.CountPoints(spec) - startUsed
 	end
 	for _, wanted in ipairs(options.first or { }) do
 		local ok, target = pcall(Adapter.FindNode, wanted)
@@ -4242,8 +4311,10 @@ function Adapter.CopyTreeFromLoadout(loadoutName, options)
 			for id, node in pairs(later) do
 				local mine = spec.nodes[id]
 				if mine and not mine.alloc and not mine.ascendancyName and not HIDDEN_NODE_TYPES[mine.type] and (not nextId or id < nextId) then
+					local mode = node.allocMode or 0
 					for _, other in ipairs(mine.linked) do
-						if other.alloc and later[other.id] then
+						local otherMode = other.allocMode or 0
+						if other.alloc and later[other.id] and (otherMode == 0 or otherMode == mode) then
 							nextId = id
 							break
 						end
@@ -4256,9 +4327,16 @@ function Adapter.CopyTreeFromLoadout(loadoutName, options)
 			end
 		end
 	end
+	local changedKind = { }
+	for id, mode in pairs(modesBefore) do
+		local allocNode = spec.allocNodes[id]
+		if allocNode and (allocNode.allocMode or 0) ~= mode then
+			changedKind[#changedKind + 1] = { id = id, name = allocNode.dn }
+		end
+	end
 	spec:AddUndoState()
 	build.buildFlag = true
-	return { followed = loadoutName, pointsSpent = count, nodesAllocated = #taken, allocated = taken, skipped = #skipped > 0 and skipped or nil }
+	return { followed = loadoutName, pointsSpent = count, nodesAllocated = #taken, allocated = taken, skipped = #skipped > 0 and skipped or nil, changedKind = #changedKind > 0 and changedKind or nil }
 end
 
 --- Nodes both trees have but as different kinds of point (ordinary in one, weapon set in the
@@ -4297,6 +4375,84 @@ function Adapter.GetStageAssumptions()
 		end
 	end
 	out.note = "These are what this stage's numbers are measured against. A copied loadout starts with its source's, and a new build with the hardest of both."
+	return out
+end
+
+-- Main skill per stage, and stats of any skill group ------------------------------------------
+
+local SKILL_PREFIX = "Stage main skill: "
+
+local function mainGroupLabel(build)
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 0]
+	if not group then
+		return nil
+	end
+	local label = Adapter.Plain((group.label and group.label:match("%S")) and group.label or group.displayLabel or "")
+	return label ~= "" and label or nil
+end
+
+--- Remembers which skill a loadout's numbers are about. The main skill is a group number shared by
+--- the whole build, and group order can differ between loadouts, so the number alone goes wrong.
+function Adapter.RecordStageSkill(name)
+	local build = Adapter.GetBuild()
+	name = name or Adapter.GetActiveLoadoutName()
+	local label = mainGroupLabel(build)
+	if name and label and (#build.treeTab.specList > 1 or next(Adapter.ReadStageMarks(SKILL_PREFIX))) then
+		if Adapter.ReadStageMarks(SKILL_PREFIX)[name] ~= label then
+			Adapter.WriteStageMark(SKILL_PREFIX, name, label)
+		end
+	end
+end
+
+--- Makes the remembered skill of a loadout the main skill again. Returns its label, or nil.
+function Adapter.RestoreStageSkill(name)
+	local build = Adapter.GetBuild()
+	local label = Adapter.ReadStageMarks(SKILL_PREFIX)[name or Adapter.GetActiveLoadoutName()]
+	if not label then
+		return nil
+	end
+	local ok, group = pcall(getGroup, build, label)
+	if ok then
+		build.mainSocketGroup = groupIndex(build, group)
+		build.modFlag = true
+		build.buildFlag = true
+		return label
+	end
+	return nil
+end
+
+function Adapter.RenameStageSkill(name, newName)
+	Adapter.WriteStageMark(SKILL_PREFIX, name, nil, newName)
+end
+
+local GROUP_STATS = { "TotalDPS", "CombinedDPS", "AverageDamage", "Speed", "HitChance", "CritChance", "CritMultiplier", "ManaCost", "ManaPerSecondCost", "SpiritCost", "Cooldown", "AreaOfEffectRadiusMetres", "TotalDot", "BleedDPS", "IgniteDPS", "PoisonDPS", "WithBleedDPS", "WithIgniteDPS", "WithPoisonDPS", "ManaLeechGainRate", "LifeLeechGainRate" }
+
+--- The numbers of one skill group, worked out as if it were the main skill, without changing
+--- which skill is the main one.
+function Adapter.GetGroupStats(groupNumber)
+	local build = Adapter.GetBuild()
+	Adapter.EnsureCalculated()
+	local group = getGroup(build, groupNumber)
+	local index = groupIndex(build, group)
+	local calcFunc = getCalculator(build)
+	local output = calcFunc({ mainSocketGroup = index })
+	local stats = setmetatable({ }, { __jsontype = "object" })
+	for _, name in ipairs(GROUP_STATS) do
+		local value = output[name]
+		if type(value) == "number" and isFinite(value) and value ~= 0 then
+			stats[name] = math.floor(value * 100 + 0.5) / 100
+		end
+	end
+	local out = {
+		group = index,
+		label = Adapter.Plain((group.label and group.label:match("%S")) and group.label or group.displayLabel or ""),
+		weaponSet = Adapter.Plain(build.skillsTab:GetSocketGroupWeaponSetLabel(group)),
+		isMainSkill = build.mainSocketGroup == index,
+		stats = stats,
+	}
+	if stats.CombinedDPS and stats.CombinedDPS == stats.AverageDamage then
+		out.note = "Path of Building reports this skill per use: CombinedDPS is the damage of one use and does not count speed. Use TotalDPS to compare speed."
+	end
 	return out
 end
 

@@ -42,7 +42,7 @@ register({
 		node = nodeParam,
 		attribute = attributeParam,
 		attributes = schema.list("Choice for each attribute node on the path, nearest to the current tree first, when they should differ. The last one repeats for any further nodes.", { type = "string", enum = { "Strength", "Dexterity", "Intelligence" } }),
-		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
+		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points. Every node on the way becomes a point of that set too, so first allocate the way there as ordinary points and then the nodes that should belong to the set. Each set has as many points as quest passive points collected, and a node of one set cannot be reached through the other set's nodes."),
 		within_loadout = schema.string("Name of a later stage's loadout. The node is then reached by the route that loadout's tree takes, and each node gets the kind (ordinary or weapon set) and the attribute choice it has there, so nothing has to be refunded later. Without it the shortest route is used, which may leave the later tree."),
 	}, { "node" }),
 	handler = function(args)
@@ -131,23 +131,33 @@ register({
 	}, { "nodes" }),
 	handler = function(args)
 		return change(function()
-			local done, failed = { }, nil
+			local done, failed, changedKind = { }, nil, { }
 			for _, wanted in ipairs(args.nodes or { }) do
-				local ok, added
+				local ok, added, converted
 				if args.within_loadout then
 					ok, added = pcall(adapter.AllocateWithinLoadout, wanted, args.within_loadout, { attribute = args.attribute })
 				else
-					ok, added = pcall(adapter.AllocateNode, wanted, { attribute = args.attribute, weaponSet = args.weapon_set })
+					ok, added, converted = pcall(adapter.AllocateNode, wanted, { attribute = args.attribute, weaponSet = args.weapon_set })
 				end
-				if not ok then
+				if not ok and tostring(added):find("already allocated", 1, true) then
+					done[#done + 1] = { node = tostring(wanted), pointsSpent = 0, note = "already allocated" }
+				elseif not ok then
 					failed = { node = tostring(wanted), error = tostring(added) }
 					break
+				else
+					done[#done + 1] = { node = tostring(wanted), pointsSpent = #added }
+					for _, entry in ipairs(converted or { }) do
+						changedKind[#changedKind + 1] = entry
+					end
 				end
-				done[#done + 1] = { node = tostring(wanted), pointsSpent = #added }
 			end
 			local result = adapter.GetPointBudget()
 			result.done = done
 			result.stoppedAt = failed
+			if #changedKind > 0 then
+				result.changedKind = changedKind
+				result.changedKindNote = "A route passed through nodes of another kind, and Path of Building changed them as listed (a weapon set node that ordinary nodes hang from becomes ordinary)."
+			end
 			if result.passivePointsLeft < 0 then
 				result.overspent = "This spends " .. (-result.passivePointsLeft) .. " more passive point(s) than a level " .. result.level .. " character has."
 			end

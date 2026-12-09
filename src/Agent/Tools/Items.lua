@@ -141,3 +141,37 @@ register({
 		end)
 	end,
 })
+
+register({
+	name = "add_items",
+	description = "Add several items in one call, each as add_item takes it (text or unique, optional slot, equip). Stops at the first that fails and reports what was added.",
+	inputSchema = schema.input({
+		items = schema.list("The items, in order.", { type = "object" }),
+	}, { "items" }),
+	handler = function(args)
+		return change(function()
+			local added, failed = { }, nil
+			for index, entry in ipairs(args.items or { }) do
+				local ok, result = pcall(function()
+					if type(entry) ~= "table" then
+						error("Each item is an object with text or unique", 0)
+					end
+					local text = entry.text
+					if not text and entry.unique then
+						text = adapter.GetUniqueText(entry.unique)
+					end
+					if not text then
+						error("Give text or unique", 0)
+					end
+					return adapter.AddItem(text, { slot = entry.slot, equip = entry.equip })
+				end)
+				if not ok then
+					failed = { index = index, error = tostring(result) }
+					break
+				end
+				added[#added + 1] = { id = result.id, name = result.name, slot = result.slot }
+			end
+			return { added = added, stoppedAt = failed }
+		end)
+	end,
+})
