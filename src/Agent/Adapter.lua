@@ -2954,4 +2954,216 @@ function Adapter.ExportBuildPlanner(name, options)
 	return written
 end
 
+-- Trade ------------------------------------------------------------------------------------
+-- Uses PoB's own trade classes, so searches go through PoB's rate limiter (which follows the
+-- limits the trade site sends back, keeps a margin, and backs off when told to) and use the login
+-- the player made in the Trader window. The agent never sees or handles the login itself.
+
+local TRADE_MIN_INTERVAL = 15 -- seconds between searches started here, on top of PoB's limiter
+local TRADE_REALM = "poe2"
+local trade = { searches = { }, lastId = 0, lastStart = 0 }
+
+local function tradeObjects(build)
+	local tradeQuery = build.itemsTab.tradeQuery
+	if not main.api then
+		main.api = new("PoEAPI"):PoEAPI(main.lastToken, main.lastRefreshToken, main.tokenExpiry)
+	end
+	if not tradeQuery.tradeQueryGenerator then
+		tradeQuery.tradeQueryGenerator = new("TradeQueryGenerator"):TradeQueryGenerator(tradeQuery)
+	end
+	-- The Trader window drives these itself while it is open; drive them when it is not
+	main.onFrameFuncs["AgentTrade"] = function()
+		if not main.onFrameFuncs["TradeQueryGenerator"] then
+			tradeQuery.tradeQueryGenerator:OnFrame()
+		end
+		if not main.onFrameFuncs["TradeQueryRequests"] then
+			tradeQuery.tradeQueryRequests:ProcessQueue()
+		end
+	end
+	return tradeQuery, tradeQuery.tradeQueryGenerator, tradeQuery.tradeQueryRequests
+end
+
+--- Whether the player is logged in to trade, and the leagues fetched so far.
+function Adapter.TradeStatus()
+	local build = Adapter.GetBuild()
+	local tradeQuery = tradeObjects(build)
+	local running = 0
+	for _, search in pairs(trade.searches) do
+		if not search.done then
+			running = running + 1
+		end
+	end
+	return {
+		loggedIn = main.api.authToken ~= nil,
+		league = tradeQuery.pbLeague,
+		leagues = trade.leagues,
+		searchesRunning = running,
+		secondsUntilNextSearch = math.max(0, TRADE_MIN_INTERVAL - (os.time() - trade.lastStart)),
+	}
+end
+
+--- Asks the trade site for its league list. The answer arrives a few frames later in TradeStatus.
+function Adapter.TradeFetchLeagues()
+	local _, _, requests = tradeObjects(Adapter.GetBuild())
+	if trade.leagues or trade.fetchingLeagues then
+		return
+	end
+	trade.fetchingLeagues = true
+	requests:FetchLeagues(TRADE_REALM, function(leagues, errMsg)
+		trade.fetchingLeagues = false
+		if not errMsg and leagues and #leagues > 0 then
+			table.sort(leagues)
+			trade.leagues = leagues
+		else
+			trade.leagueError = tostring(errMsg)
+		end
+	end)
+end
+
+function Adapter.TradeLeaguesReady()
+	return trade.leagues ~= nil or not trade.fetchingLeagues
+end
+
+--- Starts a weighted search for a better item for one slot, the way the Trader's "Find best" does.
+--- Returns a search id; the result arrives later in TradeResult.
+function Adapter.TradeStartSearch(slotName, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local tradeQuery, generator, requests = tradeObjects(build)
+	local slot = getSlot(build, slotName)
+	local wait = TRADE_MIN_INTERVAL - (os.time() - trade.lastStart)
+	if wait > 0 then
+		error("Wait " .. wait .. " more second(s) before the next trade search. This limit protects the player's account from the trade site's rate limits", 0)
+	end
+	for _, search in pairs(trade.searches) do
+		if not search.done then
+			error("Trade search " .. search.id .. " is still running. Read it with trade_result first", 0)
+		end
+	end
+	if generator.calcContext and generator.calcContext.co then
+		error("Path of Building is already preparing a trade search in the Trader window", 0)
+	end
+	local league = options.league or tradeQuery.pbLeague
+	if not league or league == "" then
+		error("No league chosen. Pass league; trade_status lists them", 0)
+	end
+	local statWeights = { }
+	for _, weight in ipairs(options.weights or { { stat = "FullDPS", weight = 1 }, { stat = "TotalEHP", weight = 0.5 } }) do
+		local entry = copyTable(getPowerStat(weight.stat), true)
+		entry.weightMult = tonumber(weight.weight) or 1
+		statWeights[#statWeights + 1] = entry
+	end
+	Adapter.EnsureCalculated()
+
+	trade.lastId = trade.lastId + 1
+	local search = { id = trade.lastId, slot = slot.slotName, league = league, started = os.time(), stage = "working out which modifiers matter" }
+	trade.searches[search.id] = search
+	trade.lastStart = os.time()
+
+	generator.tradeTypeIndex = generator.tradeTypeIndex or 1 -- instant buyout
+	generator.requesterContext = { }
+	generator.requesterCallback = function(_, queryTable, errMsg)
+		if errMsg then
+			search.done, search.error = true, tostring(errMsg)
+			return
+		end
+		local dkjson = require("dkjson")
+		local tradeHelpers = LoadModule("Classes/TradeHelpers")
+		local encoded = tradeHelpers.B64GzipEncode(dkjson.encode(queryTable))
+		if encoded then
+			search.url = requests:buildUrl(tradeQuery.hostName .. "trade2/search", TRADE_REALM, league) .. "/" .. encoded
+		end
+		if main.api.authToken == nil then
+			search.done, search.needsLogin = true, true
+			return
+		end
+		search.stage = "waiting for the trade site"
+		local query = dkjson.encode({ query = queryTable, sort = { ["statgroup.0"] = "desc" } })
+		requests:SearchWithQuery(TRADE_REALM, league, query, function(items, searchErr)
+			search.done = true
+			if searchErr then
+				search.error = Adapter.Plain(tostring(searchErr))
+			else
+				search.items = tradeQuery:FilterToSafeItems(items or { }, slot.slotName)
+			end
+		end, { callbackQueryId = function(queryId)
+			search.url = requests:buildUrl(tradeQuery.hostName .. "trade2/search", TRADE_REALM, league, queryId)
+		end })
+	end
+	local startOptions = {
+		statWeights = statWeights,
+		includeCorrupted = options.includeCorrupted and true or false,
+		includeRunes = false,
+		jewelType = options.jewelType or "Base",
+		maxPrice = tonumber(options.maxPrice),
+		maxPriceType = options.currency,
+		maxLevel = tonumber(options.maxLevel),
+	}
+	local ok, err = pcall(generator.StartQuery, generator, slot, startOptions)
+	if not ok or not (generator.calcContext and generator.calcContext.co) then
+		search.done = true
+		search.error = ok and ("Path of Building cannot build a weighted search for " .. slot.slotName) or tostring(err)
+	end
+	return search.id
+end
+
+--- The state of a search and, when it has finished, each listing with what it would do to the build.
+function Adapter.TradeResult(searchId, limit)
+	local build = Adapter.GetBuild()
+	local search = trade.searches[tonumber(searchId) or trade.lastId]
+	if not search then
+		error("No trade search " .. tostring(searchId), 0)
+	end
+	local out = { searchId = search.id, slot = search.slot, league = search.league, url = search.url }
+	if not search.done then
+		out.status = "running"
+		out.stage = search.stage
+		out.secondsSoFar = os.time() - search.started
+		return out
+	end
+	if search.error then
+		out.status = "failed"
+		out.error = search.error
+		return out
+	end
+	if search.needsLogin then
+		out.status = "needs login"
+		out.message = "The player is not logged in to trade in Path of Building, so no search was sent. They can open the url in a browser, or log in from Items > Trade for these items and search again."
+		return out
+	end
+	out.status = "done"
+	local calcFunc, calcBase = getCalculator(build)
+	local before = snapshotOutput(build, calcBase)
+	local listings = { }
+	limit = math.max(1, math.min(tonumber(limit) or 10, 10))
+	for index, entry in ipairs(search.items or { }) do
+		if index > limit then
+			break
+		end
+		local item = new("Item"):Item(entry.item_string)
+		local listing = { price = entry.amount, currency = entry.currency, name = item.base and Adapter.Plain(item.name) or nil, itemText = entry.item_string }
+		if item.base then
+			item:BuildModList()
+			local after = snapshotOutput(build, calcFunc({ repSlotName = search.slot, repItem = item }))
+			local changes = setmetatable({ }, { __jsontype = "object" })
+			for name, value in pairs(after) do
+				local old = before[name] or 0
+				if math.abs(value - old) > math.max(0.005, math.abs(old) * 0.001) then
+					changes[name] = { before = math.floor(old * 100 + 0.5) / 100, after = math.floor(value * 100 + 0.5) / 100 }
+				end
+			end
+			listing.statChanges = changes
+		end
+		listings[#listings + 1] = listing
+	end
+	out.listings = listings
+	out.found = #(search.items or { })
+	return out
+end
+
+function Adapter.TradeSearchDone(searchId)
+	local search = trade.searches[searchId]
+	return not search or search.done
+end
+
 return Adapter
