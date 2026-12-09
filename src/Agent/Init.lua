@@ -9,7 +9,8 @@
 -- The server is off unless enabled, by either of:
 --   environment: POB_AGENT=1, POB_AGENT_PORT=7390
 --   file:        <user data dir>/agent.cfg with lines "enabled=true" and "port=7390"
--- The environment wins over the file.
+-- The environment wins over the file. The file may also set "allow_lua=true", which adds the
+-- run_lua tool (arbitrary Lua in this window); it is off by default.
 --
 local dkjson = require("dkjson")
 
@@ -21,10 +22,14 @@ local INSTRUCTIONS = "Tools act on the build open in the user's Path of Building
 
 local Agent = {
 	sessions = { },
+	pending = { }, -- tool calls waiting for PoB to draw frames, by token
+	frame = 0,
 }
 
-local tools = LoadModule("Agent/Tools")
-local object = tools.object
+--- An empty Lua table encodes as a JSON array; this marks one as an object.
+local function object(tbl)
+	return setmetatable(tbl or { }, { __jsontype = "object" })
+end
 
 local function log(message)
 	ConPrintf("Agent: %s", tostring(message))
@@ -50,24 +55,31 @@ local function isTruthy(value)
 end
 
 local function readConfig()
-	local enabled, port = false, DEFAULT_PORT
+	local config = { enabled = false, port = DEFAULT_PORT, allowLua = false }
 	local file = main.userPath and io.open(main.userPath .. "agent.cfg", "r")
 	if file then
 		for line in file:lines() do
 			local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
 			if key == "enabled" then
-				enabled = isTruthy(value)
+				config.enabled = isTruthy(value)
 			elseif key == "port" then
-				port = tonumber(value) or port
+				config.port = tonumber(value) or config.port
+			elseif key == "allow_lua" then
+				config.allowLua = isTruthy(value)
 			end
 		end
 		file:close()
 	end
 	if os.getenv("POB_AGENT") then
-		enabled = isTruthy(os.getenv("POB_AGENT"))
+		config.enabled = isTruthy(os.getenv("POB_AGENT"))
 	end
-	port = tonumber(os.getenv("POB_AGENT_PORT")) or port
-	return enabled, port
+	config.port = tonumber(os.getenv("POB_AGENT_PORT")) or config.port
+	return config
+end
+
+--- Loads the tool modules again from disk, so tool edits apply without restarting PoB.
+function Agent:Reload()
+	self.tools = LoadModule("Agent/Tools", self.config)
 end
 
 -- Server lifecycle --------------------------------------------------------------------
@@ -83,7 +95,7 @@ function Agent:Start()
 	local script = file:read("*a")
 	file:close()
 	self.stopKey = newSessionId()
-	local id = LaunchSubScript(script, "AgentHandle", "AgentLog", HOST, self.port, self.stopKey)
+	local id = LaunchSubScript(script, "AgentHandle", "AgentLog", HOST, self.config.port, self.stopKey)
 	if not id then
 		return log("sub scripts are not available, server not started")
 	end
@@ -102,7 +114,7 @@ function Agent:Stop()
 	-- the process and the port alive after the window closes.
 	local client = require("socket").tcp4()
 	client:settimeout(2)
-	if client:connect(HOST, self.port) then
+	if client:connect(HOST, self.config.port) then
 		client:send("POST /mcp HTTP/1.1\r\nX-Agent-Stop: " .. self.stopKey .. "\r\nContent-Length: 0\r\n\r\n")
 		client:receive("*l")
 	end
@@ -146,26 +158,55 @@ function Agent:HandleMessage(message)
 	elseif method == "ping" then
 		return rpcResult(id, object())
 	elseif method == "tools/list" then
-		return rpcResult(id, object({ tools = tools.List() }))
+		return rpcResult(id, object({ tools = self.tools.List() }))
 	elseif method == "tools/call" then
-		if type(params.name) ~= "string" or not tools.Has(params.name) then
+		if type(params.name) ~= "string" or not self.tools.Has(params.name) then
 			return rpcError(id, -32602, "Unknown tool: " .. tostring(params.name))
 		end
-		local ok, result = tools.Call(params.name, params.arguments)
-		if not ok then
-			return rpcResult(id, object({ content = { object({ type = "text", text = result }) }, isError = true }))
-		end
-		return rpcResult(id, object({
-			content = { object({ type = "text", text = tools.Encode(result) }) },
-			structuredContent = result,
-			isError = false,
-		}))
+		return self:FinishToolCall(id, self.tools.Call(params.name, params.arguments))
 	end
 	return rpcError(id, -32601, "Method not found: " .. method)
 end
 
+--- Turns a tool's outcome into a JSON-RPC response, or parks it when the tool asked to wait for frames.
+function Agent:FinishToolCall(id, ok, result)
+	if not ok then
+		return rpcResult(id, object({ content = { object({ type = "text", text = result }) }, isError = true }))
+	end
+	if type(result) == "table" and result.isDeferred then
+		local token = newSessionId()
+		-- Frames stop while the window is minimised, so also give up waiting after a second
+		self.pending[token] = { id = id, fn = result.fn, frame = self.frame + result.frames, giveUpAt = GetTime() + 1000 }
+		return { pendingToken = token }
+	end
+	return rpcResult(id, object({
+		content = { object({ type = "text", text = self.tools.Encode(result) }) },
+		structuredContent = result,
+		isError = false,
+	}))
+end
+
+--- Called repeatedly by the server while a tool call is parked. Returns status 0 until it is done.
+function Agent:Continue(token)
+	local pending = self.pending[token]
+	if not pending then
+		return 500, dkjson.encode(rpcError(nil, -32603, "Lost track of a pending tool call")), ""
+	elseif self.frame < pending.frame and GetTime() < pending.giveUpAt then
+		return 0, token, ""
+	end
+	self.pending[token] = nil
+	local response = self:FinishToolCall(pending.id, pcall(pending.fn))
+	if response.pendingToken then
+		return 0, response.pendingToken, ""
+	end
+	return 200, dkjson.encode(response), ""
+end
+
 --- One HTTP request in; status, body and session id out.
 function Agent:Handle(httpMethod, sessionId, body)
+	if httpMethod == "CONTINUE" then
+		return self:Continue(body)
+	end
 	if sessionId ~= "" and not self.sessions[sessionId] then
 		return 404, dkjson.encode(rpcError(nil, -32001, "Unknown session; initialize again")), ""
 	end
@@ -183,6 +224,8 @@ function Agent:Handle(httpMethod, sessionId, body)
 	local response, newSession = self:HandleMessage(message)
 	if not response then
 		return 202, "", ""
+	elseif response.pendingToken then
+		return 0, response.pendingToken, newSession or ""
 	end
 	return 200, dkjson.encode(response), newSession or ""
 end
@@ -205,9 +248,12 @@ end
 
 -- Startup -----------------------------------------------------------------------------
 
-local enabled
-enabled, Agent.port = readConfig()
-if enabled then
+Agent.config = readConfig()
+Agent:Reload()
+main.onFrameFuncs["Agent"] = function()
+	Agent.frame = Agent.frame + 1
+end
+if Agent.config.enabled then
 	-- Stop the server thread before PoB exits or restarts, so the port is free for the next start
 	local shutdown = main.Shutdown
 	main.Shutdown = function(...)

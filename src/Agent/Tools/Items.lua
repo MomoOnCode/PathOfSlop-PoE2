@@ -1,0 +1,100 @@
+-- Path of Building agent fork
+--
+-- Tools: items and equipment.
+--
+local api = ...
+local register, adapter, schema, change = api.register, api.adapter, api.schema, api.change
+
+local itemParam = schema.integer("Item id, from list_items.")
+local slotParam = schema.string("Equipment slot, e.g. Helmet, Body Armour, Weapon 1, Ring 2, Amulet.")
+
+register({
+	name = "list_items",
+	description = "List the build's items: what is equipped in each slot, and items in the build that are not equipped.",
+	inputSchema = schema.input({ mods = schema.boolean("Include each item's modifier lines. Default false.") }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.ListItems(args.mods)
+	end,
+})
+
+register({
+	name = "get_item",
+	description = "Read one item of the build in full: its modifiers and its item text.",
+	inputSchema = schema.input({ item = itemParam }, { "item" }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetItem(args.item)
+	end,
+})
+
+register({
+	name = "search_uniques",
+	description = "Find unique items in Path of Building's database whose name, type or modifier text contains every word of the query.",
+	inputSchema = schema.input({
+		query = schema.string("Words to look for, e.g. 'Vestige of Darkness' or 'chaos resistance'."),
+		type = schema.string("Only this item type, e.g. Helmet, Ring, Quarterstaff."),
+		limit = schema.integer("Most results to return. Default 15."),
+	}),
+	readOnly = true,
+	handler = function(args)
+		local uniques, total = adapter.SearchUniques(args.query, { type = args.type, limit = args.limit })
+		return { total = total, uniques = uniques }
+	end,
+})
+
+register({
+	name = "add_item",
+	description = "Add an item to the build and equip it. Give either item text (as copied from the game, the trade site or Path of Building) or the name of a unique from Path of Building's database.",
+	inputSchema = schema.input({
+		text = schema.string("Item text. First lines are rarity, name and base type, then the modifier lines."),
+		unique = schema.string("Name of a unique item to take from Path of Building's database instead of text."),
+		slot = slotParam,
+		equip = schema.boolean("Equip the item. Default true. false only adds it to the build's item list."),
+	}),
+	handler = function(args)
+		local text = args.text
+		if type(args.unique) == "string" and args.unique ~= "" then
+			text = adapter.GetUniqueText(args.unique)
+		end
+		if type(text) ~= "string" or not text:match("%S") then
+			error("Give text or unique", 0)
+		end
+		return change(function()
+			return { item = adapter.AddItem(text, { slot = args.slot, equip = args.equip }) }
+		end)
+	end,
+})
+
+register({
+	name = "equip_item",
+	description = "Equip an item that is already in the build, replacing whatever is in the slot.",
+	inputSchema = schema.input({ item = itemParam, slot = slotParam }, { "item" }),
+	handler = function(args)
+		return change(function()
+			return { slot = adapter.EquipItem(args.item, args.slot) }
+		end)
+	end,
+})
+
+register({
+	name = "unequip_slot",
+	description = "Empty an equipment slot. The item stays in the build's item list.",
+	inputSchema = schema.input({ slot = slotParam }, { "slot" }),
+	handler = function(args)
+		return change(function()
+			adapter.UnequipSlot(args.slot)
+		end)
+	end,
+})
+
+register({
+	name = "delete_item",
+	description = "Delete an item from the build entirely, unequipping it from every item set.",
+	inputSchema = schema.input({ item = itemParam }, { "item" }),
+	handler = function(args)
+		return change(function()
+			return { deleted = adapter.DeleteItem(args.item) }
+		end)
+	end,
+})

@@ -2,7 +2,9 @@
 --
 -- Module: Tools
 -- The MCP tool registry. Each tool has a JSON schema and a handler that calls the adapter.
+-- Tools are defined in the files under Agent/Tools/, one file per area of PoB.
 --
+local config = ... or { }
 local dkjson = require("dkjson")
 local adapter = LoadModule("Agent/Adapter")
 
@@ -14,6 +16,12 @@ local function object(tbl)
 end
 Tools.object = object
 
+--- A handler returns this to finish after PoB has drawn some frames, e.g. after opening a build.
+--- fn runs on the main thread and returns the tool result (or another defer).
+function Tools.defer(frames, fn)
+	return { isDeferred = true, frames = frames, fn = fn }
+end
+
 local order = { }
 local registry = { }
 
@@ -22,15 +30,130 @@ local function register(tool)
 	registry[tool.name] = tool
 end
 
-register({
-	name = "get_build_summary",
-	description = "Summarise the build open in the Path of Building window: name, class, ascendancy, level, points used, main skill and headline stats.",
-	inputSchema = object({ type = "object", properties = object() }),
-	readOnly = true,
-	handler = function(args)
-		return adapter.GetBuildSummary()
-	end,
-})
+--- Turns any Lua value into something JSON can carry, for run_lua results.
+local function describe(value, depth, seen)
+	local kind = type(value)
+	if kind == "number" then
+		if value ~= value or value == math.huge or value == -math.huge then
+			return tostring(value)
+		end
+		return value
+	elseif kind == "string" or kind == "boolean" or kind == "nil" then
+		return value
+	elseif kind ~= "table" then
+		return "<" .. kind .. ">"
+	elseif seen[value] then
+		return "<repeated table>"
+	elseif depth <= 0 then
+		return "<table>"
+	end
+	seen[value] = true
+	local out, count = object(), 0
+	for k, v in pairs(value) do
+		count = count + 1
+		if count > 200 then
+			out["..."] = "more keys not shown"
+			break
+		end
+		out[tostring(k)] = describe(v, depth - 1, seen)
+	end
+	seen[value] = nil
+	return out
+end
+
+-- Schema helpers, so tool definitions stay short
+local schema = { }
+function schema.input(properties, required)
+	return object({ type = "object", properties = object(properties), required = required })
+end
+function schema.string(description, enum)
+	return object({ type = "string", description = description, enum = enum })
+end
+function schema.integer(description)
+	return object({ type = "integer", description = description })
+end
+function schema.number(description)
+	return object({ type = "number", description = description })
+end
+function schema.boolean(description)
+	return object({ type = "boolean", description = description })
+end
+function schema.list(description, items)
+	return object({ type = "array", description = description, items = items or object({ type = "string" }) })
+end
+
+--- Sidebar stats that differ between two snapshots, as stat -> { before, after }.
+local function statChanges(before, after)
+	local changes = object()
+	local function rounded(value)
+		return value and math.floor(value * 100 + 0.5) / 100 or 0
+	end
+	for name, value in pairs(after) do
+		if rounded(before[name]) ~= rounded(value) then
+			changes[name] = { before = rounded(before[name]), after = rounded(value) }
+		end
+	end
+	for name, value in pairs(before) do
+		if after[name] == nil and rounded(value) ~= 0 then
+			changes[name] = { before = rounded(value), after = 0 }
+		end
+	end
+	return changes
+end
+
+--- Runs an edit, lets PoB recalculate over the next frames, then adds the sidebar stats that changed
+--- (and any warnings PoB shows) to the edit's result.
+local function change(edit)
+	local hadStats, before = pcall(adapter.SnapshotStats)
+	local result = edit() or { }
+	return Tools.defer(2, function()
+		adapter.EnsureCalculated()
+		result.statChanges = statChanges(hadStats and before or { }, adapter.SnapshotStats())
+		local warnings = adapter.GetWarnings()
+		if #warnings > 0 then
+			result.warnings = warnings
+		end
+		return result
+	end)
+end
+
+local toolFiles = { "Read", "Build", "Tree", "Skills", "Items", "Config", "Loadouts" }
+for _, file in ipairs(toolFiles) do
+	LoadModule("Agent/Tools/" .. file, { register = register, adapter = adapter, object = object, schema = schema, defer = Tools.defer, change = change, config = config })
+end
+
+if config.allowLua then
+	register({
+		name = "run_lua",
+		description = "Run Lua code in the Path of Building window and return what it returns. Globals include main and launch; the open build is main.modes.BUILD. Tables are returned to the given depth.",
+		inputSchema = object({
+			type = "object",
+			properties = object({
+				code = object({ type = "string", description = "Lua source. Use return to send values back." }),
+				depth = object({ type = "integer", description = "How many table levels to return. Default 2." }),
+			}),
+			required = { "code" },
+		}),
+		handler = function(args)
+			local chunk, err = loadstring(tostring(args.code), "run_lua")
+			if not chunk then
+				error(err, 0)
+			end
+			local results = { xpcall(chunk, debug.traceback) }
+			if not results[1] then
+				error(results[2], 0)
+			end
+			local out = { }
+			for i = 2, table.maxn(results) do
+				out[#out + 1] = describe(results[i], tonumber(args.depth) or 2, { })
+				if results[i] == nil then
+					out[#out] = dkjson.null
+				end
+			end
+			return object({ results = out })
+		end,
+	})
+end
 
 function Tools.List()
 	local list = { }

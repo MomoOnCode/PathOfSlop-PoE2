@@ -1,0 +1,93 @@
+-- Path of Building agent fork
+--
+-- Tools: the passive tree.
+--
+local api = ...
+local register, adapter, schema, change = api.register, api.adapter, api.schema, api.change
+
+local nodeParam = schema.string("Node id (from search_nodes), or the exact name when only one node has it.")
+local attributeParam = schema.string("For attribute nodes: which attribute to take.", { "Strength", "Dexterity", "Intelligence" })
+
+register({
+	name = "search_nodes",
+	description = "Find passive tree nodes whose name or stat text contains every word of the query. Results are nearest-first, with the points needed to reach each one from the current tree.",
+	inputSchema = schema.input({
+		query = schema.string("Words to look for, e.g. 'chaos damage' or 'Dominion'. Empty lists everything of the given type."),
+		type = schema.string("Only this kind of node.", { "normal", "notable", "keystone", "socket", "attribute" }),
+		allocated = schema.boolean("true for allocated nodes only, false for unallocated only."),
+		limit = schema.integer("Most results to return. Default 25."),
+	}),
+	readOnly = true,
+	handler = function(args)
+		local nodes, total = adapter.SearchNodes(args.query, { type = args.type, allocated = args.allocated, limit = args.limit })
+		return { total = total, nodes = nodes }
+	end,
+})
+
+register({
+	name = "get_tree",
+	description = "List the allocated passive nodes of the active tree, with points used.",
+	inputSchema = schema.input({ stats = schema.boolean("Include each node's stat lines. Default false.") }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetTree(args.stats)
+	end,
+})
+
+register({
+	name = "allocate_node",
+	description = "Allocate a passive node, along with the shortest path to it from the current tree. Returns the nodes added and the stats that changed.",
+	inputSchema = schema.input({
+		node = nodeParam,
+		attribute = attributeParam,
+		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
+	}, { "node" }),
+	handler = function(args)
+		return change(function()
+			local added = adapter.AllocateNode(args.node, { attribute = args.attribute, weaponSet = args.weapon_set })
+			local result = adapter.GetPointCounts()
+			result.allocated = added
+			return result
+		end)
+	end,
+})
+
+register({
+	name = "deallocate_node",
+	description = "Deallocate a passive node. Nodes that only connect to the tree through it are removed too, and are listed in the result.",
+	inputSchema = schema.input({ node = nodeParam }, { "node" }),
+	handler = function(args)
+		return change(function()
+			local removed = adapter.DeallocateNode(args.node)
+			local result = adapter.GetPointCounts()
+			result.removed = removed
+			return result
+		end)
+	end,
+})
+
+register({
+	name = "set_node_attribute",
+	description = "Change which attribute an allocated attribute node gives.",
+	inputSchema = schema.input({ node = nodeParam, attribute = attributeParam }, { "node", "attribute" }),
+	handler = function(args)
+		return change(function()
+			return { attribute = adapter.SetNodeAttribute(args.node, args.attribute) }
+		end)
+	end,
+})
+
+register({
+	name = "reset_tree",
+	description = "Deallocate every passive node in the active tree. Needs confirm=true.",
+	inputSchema = schema.input({ confirm = schema.boolean("Must be true.") }, { "confirm" }),
+	handler = function(args)
+		if args.confirm ~= true then
+			error("reset_tree removes every allocated node. Pass confirm=true to do it", 0)
+		end
+		return change(function()
+			adapter.ResetTree()
+			return adapter.GetPointCounts()
+		end)
+	end,
+})

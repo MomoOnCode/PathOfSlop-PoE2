@@ -6,6 +6,8 @@
 --
 -- Main-thread functions available here:
 --   AgentHandle(httpMethod, sessionId, body) -> status, body, sessionId   (blocking)
+--     Status 0 means the tool is waiting for PoB to draw frames: body is a token, and this
+--     script calls AgentHandle("CONTINUE", "", token) until the real answer arrives.
 --   AgentLog(message)                                                     (fire and forget)
 --
 -- The main thread stops this script by sending a request that carries stopKey. AbortSubScript()
@@ -111,6 +113,14 @@ local function serve(client)
 	end
 
 	local status, responseBody, sessionId = AgentHandle(method, headers["mcp-session-id"] or "", body)
+	local giveUpAt = socket.gettime() + 60
+	while status == 0 and socket.gettime() < giveUpAt do
+		socket.sleep(0.02)
+		status, responseBody = AgentHandle("CONTINUE", "", responseBody)
+	end
+	if status == 0 then
+		return sendError(client, 500, "Path of Building did not finish the request in time")
+	end
 	if not status then
 		return sendError(client, 500, "Path of Building did not answer")
 	end

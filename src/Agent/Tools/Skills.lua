@@ -1,0 +1,122 @@
+-- Path of Building agent fork
+--
+-- Tools: skill groups and gems.
+--
+local api = ...
+local register, adapter, schema, change, object = api.register, api.adapter, api.schema, api.change, api.object
+
+local groupParam = schema.integer("Skill group number, from list_skills.")
+
+local gemSchema = object({
+	type = "object",
+	properties = object({
+		name = schema.string("Gem name, e.g. Falling Thunder."),
+		level = schema.integer("Gem level. Default is the gem's normal maximum."),
+		quality = schema.integer("Gem quality. Default 0."),
+		enabled = schema.boolean("Default true."),
+		count = schema.integer("How many copies of the skill. Default 1."),
+	}),
+	required = { "name" },
+})
+
+register({
+	name = "list_skills",
+	description = "List the skill groups of the active skill set, with their gems and which one is the main skill.",
+	inputSchema = schema.input({ }),
+	readOnly = true,
+	handler = function(args)
+		return { groups = adapter.ListSkillGroups() }
+	end,
+})
+
+register({
+	name = "search_gems",
+	description = "Find skill and support gems whose name, type or tags contain every word of the query.",
+	inputSchema = schema.input({
+		query = schema.string("Words to look for, e.g. 'chaos' or 'slam'."),
+		support = schema.boolean("true for support gems only, false for skill gems only."),
+		limit = schema.integer("Most results to return. Default 25."),
+	}),
+	readOnly = true,
+	handler = function(args)
+		local gems, total = adapter.SearchGems(args.query, { support = args.support, limit = args.limit })
+		return { total = total, gems = gems }
+	end,
+})
+
+register({
+	name = "add_skill_group",
+	description = "Add a skill group: a skill gem and the support gems linked to it.",
+	inputSchema = schema.input({
+		gems = schema.list("The gems, skill first then supports.", gemSchema),
+		label = schema.string("Optional label for the group."),
+		main = schema.boolean("Make this the main skill."),
+	}, { "gems" }),
+	handler = function(args)
+		return change(function()
+			return { group = adapter.AddSkillGroup(args.gems, { label = args.label, main = args.main }) }
+		end)
+	end,
+})
+
+register({
+	name = "remove_skill_group",
+	description = "Remove a skill group. Later groups move up one number.",
+	inputSchema = schema.input({ group = groupParam }, { "group" }),
+	handler = function(args)
+		return change(function()
+			adapter.RemoveSkillGroup(args.group)
+			return { groups = adapter.ListSkillGroups() }
+		end)
+	end,
+})
+
+register({
+	name = "set_gem",
+	description = "Add, change or remove one gem in a skill group. Omit gem to add a new gem at the end; give gem to change that gem's name, level, quality, enabled state or count; set remove to delete it.",
+	inputSchema = schema.input({
+		group = groupParam,
+		gem = schema.integer("Gem position in the group. Omit to add a gem."),
+		name = schema.string("Gem name. Required when adding; replaces the gem when changing."),
+		level = schema.integer("Gem level."),
+		quality = schema.integer("Gem quality."),
+		enabled = schema.boolean("Whether the gem is enabled."),
+		count = schema.integer("How many copies of the skill."),
+		remove = schema.boolean("Remove this gem."),
+	}, { "group" }),
+	handler = function(args)
+		return change(function()
+			return { group = adapter.SetGem(args.group, args.gem, args) }
+		end)
+	end,
+})
+
+register({
+	name = "set_skill_group",
+	description = "Change a skill group's label, or enable or disable the whole group.",
+	inputSchema = schema.input({
+		group = groupParam,
+		label = schema.string("New label."),
+		enabled = schema.boolean("Whether the group is enabled."),
+	}, { "group" }),
+	handler = function(args)
+		return change(function()
+			return { group = adapter.SetSkillGroup(args.group, args) }
+		end)
+	end,
+})
+
+register({
+	name = "set_main_skill",
+	description = "Choose which skill group the sidebar and calculations are about.",
+	inputSchema = schema.input({
+		group = groupParam,
+		active_skill = schema.integer("Which active skill inside the group, when it has more than one. Default keeps the current choice."),
+	}, { "group" }),
+	handler = function(args)
+		return change(function()
+			adapter.SetMainSkill(args.group, args.active_skill)
+			return { mainSkill = adapter.GetBuildSummary().mainSkill }
+		end)
+	end,
+})

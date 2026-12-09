@@ -59,4 +59,1563 @@ function Adapter.GetBuildSummary()
 	}
 end
 
+-- Reading stats ------------------------------------------------------------------------
+
+--- Removes PoB colour codes (^7, ^xRRGGBB) from text.
+function Adapter.Plain(text)
+	return (StripEscapes(tostring(text)))
+end
+
+local function isFinite(value)
+	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+--- The calc actor ("player" or "minion") for the main skill, as shown in the sidebar.
+local function getActor(build, actorName)
+	local actor = build.calcsTab.mainEnv[actorName or "player"]
+	if not actor then
+		error("This build has no " .. tostring(actorName) .. " to read stats from", 0)
+	end
+	return actor
+end
+
+--- Looks up "Life" or "MainHand.Accuracy" in an output table.
+local function readOutput(output, name)
+	local parent, child = name:match("^([^.]+)%.([^.]+)$")
+	if parent then
+		return type(output[parent]) == "table" and output[parent][child] or nil
+	end
+	return output[name]
+end
+
+--- The stats listed in the sidebar, in order, with the values PoB shows.
+function Adapter.GetSidebarStats(actorName)
+	local build = Adapter.GetBuild()
+	local actor = getActor(build, actorName)
+	local output = actor.output
+	local skillFlags = actor.mainSkill.activeEffect.statSet.skillFlags
+	local statList = (actorName == "minion") and build.minionDisplayStats or build.displayStats
+	local list = { }
+	for _, statData in ipairs(statList) do
+		if statData.stat and statData.stat ~= "SkillDPS" and not statData.hideStat
+			and (not statData.flag or skillFlags[statData.flag]) and not (statData.notFlag and skillFlags[statData.notFlag]) then
+			local value = output[statData.stat]
+			if value and statData.childStat then
+				value = value[statData.childStat]
+			end
+			local shown
+			if statData.condFunc then
+				shown = value and statData.condFunc(value, output)
+			else
+				shown = value and value ~= 0
+			end
+			if shown and isFinite(value) then
+				list[#list + 1] = {
+					stat = statData.childStat and (statData.stat .. "." .. statData.childStat) or statData.stat,
+					label = Adapter.Plain(statData.label or statData.stat),
+					value = value,
+				}
+			end
+		end
+	end
+	return list
+end
+
+--- A flat name -> value table of the sidebar stats, for before/after comparisons.
+function Adapter.SnapshotStats()
+	local snapshot = { }
+	for _, entry in ipairs(Adapter.GetSidebarStats("player")) do
+		snapshot[entry.stat] = entry.value
+	end
+	return snapshot
+end
+
+--- Values of named output stats. Unknown names come back as missing.
+function Adapter.GetOutputValues(names, actorName)
+	local output = getActor(Adapter.GetBuild(), actorName).output
+	local values, missing = setmetatable({ }, { __jsontype = "object" }), { }
+	for _, name in ipairs(names) do
+		local value = readOutput(output, name)
+		if isFinite(value) or type(value) == "string" or type(value) == "boolean" then
+			values[name] = value
+		else
+			missing[#missing + 1] = name
+		end
+	end
+	return values, missing
+end
+
+--- Every numeric output stat whose name contains the text (case ignored).
+function Adapter.SearchOutput(text, actorName)
+	local output = getActor(Adapter.GetBuild(), actorName).output
+	local values = setmetatable({ }, { __jsontype = "object" })
+	text = text:lower()
+	for name, value in pairs(output) do
+		if type(name) == "string" then
+			if isFinite(value) and name:lower():find(text, 1, true) then
+				values[name] = value
+			elseif type(value) == "table" then
+				for child, childValue in pairs(value) do
+					local full = name .. "." .. tostring(child)
+					if isFinite(childValue) and full:lower():find(text, 1, true) then
+						values[full] = childValue
+					end
+				end
+			end
+		end
+	end
+	return values
+end
+
+-- Breakdowns ----------------------------------------------------------------------------
+
+local breakdownControl
+
+--- Turns the sections PoB would draw in a breakdown popup into plain tables.
+local function renderSections(sectionList)
+	local sections = { }
+	for _, section in ipairs(sectionList) do
+		if section.type == "TEXT" then
+			local lines = { }
+			for _, line in ipairs(section.lines) do
+				lines[#lines + 1] = Adapter.Plain(line)
+			end
+			sections[#sections + 1] = { lines = lines }
+		elseif section.type == "TABLE" then
+			local columns, rows = { }, { }
+			for _, col in ipairs(section.colList) do
+				local used = false
+				for _, row in ipairs(section.rowList) do
+					if row[col.key] and row[col.key] ~= "" then
+						used = true
+						break
+					end
+				end
+				if used then
+					columns[#columns + 1] = col
+				end
+			end
+			for _, row in ipairs(section.rowList) do
+				local out = setmetatable({ }, { __jsontype = "object" })
+				for _, col in ipairs(columns) do
+					if row[col.key] ~= nil and row[col.key] ~= "" then
+						out[Adapter.Plain(col.label)] = Adapter.Plain(row[col.key])
+					end
+				end
+				rows[#rows + 1] = out
+			end
+			sections[#sections + 1] = {
+				label = section.label and Adapter.Plain(section.label) or nil,
+				rows = rows,
+				footer = section.footer and Adapter.Plain(section.footer) or nil,
+			}
+		end
+	end
+	return sections
+end
+
+--- The breakdown PoB shows when a stat is hovered: how the number was reached and which mods feed it.
+function Adapter.GetBreakdown(stat, actorName)
+	local build = Adapter.GetBuild()
+	actorName = actorName or "player"
+	local actor = getActor(build, actorName)
+	if not breakdownControl or breakdownControl.calcsTab ~= build.calcsTab then
+		-- A private copy of PoB's breakdown popup, never drawn; it only formats the data
+		breakdownControl = new("CalcBreakdownControl"):CalcBreakdownControl(build.calcsTab)
+		breakdownControl.envName = "mainEnv"
+		breakdownControl.clearDisplayFunc = function() end
+	end
+	local modNames, ignoredSections
+	local statList = (actorName == "minion") and build.minionDisplayStats or build.displayStats
+	for _, statData in ipairs(statList) do
+		local name = statData.stat and (statData.childStat and (statData.stat .. "." .. statData.childStat) or statData.stat)
+		if name == stat or statData.breakdown == stat then
+			stat = build:GetStatBreakdownKey(statData, actorName) or stat
+			modNames = statData.modNames
+			if statData.ignoredSections then
+				ignoredSections = { }
+				for _, label in ipairs(statData.ignoredSections) do
+					ignoredSections[label] = true
+				end
+			end
+			break
+		end
+	end
+	local displayData = build:GetSidebarBreakdown(stat, modNames, ignoredSections, actorName)
+	breakdownControl:SetBreakdownData()
+	breakdownControl:SetBreakdownData(displayData, false, actorName)
+	local sections = breakdownControl.shown and renderSections(breakdownControl.sectionList) or { }
+	breakdownControl:SetBreakdownData()
+	local value = readOutput(actor.output, stat)
+	return {
+		stat = stat,
+		value = isFinite(value) and value or nil,
+		sections = sections,
+	}
+end
+
+--- The Calcs tab as data: every section, row and value that applies to the skill selected on that tab.
+function Adapter.GetCalcSections(filter)
+	local build = Adapter.GetBuild()
+	local calcsTab = build.calcsTab
+	local actor = calcsTab.calcsEnv.player
+	filter = filter and filter:lower()
+	local sections = { }
+	for _, section in ipairs(calcsTab.sectionList) do
+		if calcsTab:CheckFlag(section, actor, actor) then
+			for _, subSection in ipairs(section.subSection) do
+				local rows = { }
+				for _, row in ipairs(subSection.data) do
+					if row.label and calcsTab:CheckFlag(row, actor, actor) then
+						local values, stats = { }, { }
+						for _, colData in ipairs(row) do
+							if colData.format then
+								local ok, text = pcall(section.FormatStr, section, colData.format, actor, colData)
+								values[#values + 1] = ok and Adapter.Plain(text) or "?"
+								for name in colData.format:gmatch("output:([%a%.:]+)}") do
+									stats[#stats + 1] = name
+								end
+							end
+						end
+						local label = Adapter.Plain(row.label)
+						local sectionLabel = Adapter.Plain(subSection.label or "")
+						if #values > 0 and (not filter or label:lower():find(filter, 1, true) or sectionLabel:lower():find(filter, 1, true)) then
+							rows[#rows + 1] = { label = label, values = values, stats = #stats > 0 and stats or nil }
+						end
+					end
+				end
+				if #rows > 0 then
+					sections[#sections + 1] = { section = Adapter.Plain(subSection.label or ""), rows = rows }
+				end
+			end
+		end
+	end
+	return sections
+end
+
+-- Unsupported mods ------------------------------------------------------------------------
+
+local MOD_LINE_LISTS = { "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines", "buffModLines" }
+
+--- Mod lines PoB shows in red: text it could not turn into numbers, wholly or in part.
+function Adapter.GetUnsupportedMods()
+	local build = Adapter.GetBuild()
+	local found = { }
+	for _, slot in pairs(build.itemsTab.slots) do
+		local item = slot.selItemId and build.itemsTab.items[slot.selItemId]
+		if item then
+			for _, listName in ipairs(MOD_LINE_LISTS) do
+				for _, modLine in ipairs(item[listName] or { }) do
+					if modLine.extra and item:CheckModLineVariant(modLine) then
+						found[#found + 1] = {
+							source = "item",
+							name = Adapter.Plain(item.name),
+							slot = slot.slotName,
+							line = Adapter.Plain(modLine.line),
+							unparsed = Adapter.Plain(modLine.extra),
+						}
+					end
+				end
+			end
+		end
+	end
+	for _, node in pairs(build.spec.allocNodes) do
+		for index, line in ipairs(node.sd or { }) do
+			local mod = node.mods and node.mods[index]
+			if line ~= " " and mod and (mod.extra or not mod.list) then
+				found[#found + 1] = {
+					source = "passive",
+					name = node.dn,
+					nodeId = node.id,
+					line = Adapter.Plain(line),
+					unparsed = mod.extra and Adapter.Plain(mod.extra) or nil,
+				}
+			end
+		end
+	end
+	table.sort(found, function(a, b)
+		if a.source ~= b.source then
+			return a.source < b.source
+		end
+		return a.name < b.name
+	end)
+	return found
+end
+
+-- Recalculating ---------------------------------------------------------------------------
+
+--- PoB recalculates on its next frame after an edit. This does the same at once if it has not yet.
+function Adapter.EnsureCalculated()
+	local build = Adapter.GetBuild()
+	if build.buildFlag then
+		wipeGlobalCache()
+		build.outputRevision = build.outputRevision + 1
+		build.buildFlag = false
+		build.calcsTab:BuildOutput()
+		build:RefreshStatList()
+	end
+end
+
+--- Warnings PoB shows under the sidebar, e.g. too many passive points.
+function Adapter.GetWarnings()
+	local build = Adapter.GetBuild()
+	local warnings = { }
+	for _, line in pairs(build.controls.warnings.lines or { }) do
+		warnings[#warnings + 1] = Adapter.Plain(line)
+	end
+	return warnings
+end
+
+-- Window ------------------------------------------------------------------------------------
+
+local VIEW_MODES = { tree = "TREE", skills = "SKILLS", items = "ITEMS", calcs = "CALCS", config = "CONFIG", notes = "NOTES", party = "PARTY", import = "IMPORT" }
+
+--- Switches the tab shown in the window.
+function Adapter.ShowTab(name)
+	local mode = VIEW_MODES[tostring(name):lower()]
+	if not mode then
+		error("Unknown tab '" .. tostring(name) .. "'. Use tree, skills, items, calcs, config, notes, party or import", 0)
+	end
+	Adapter.GetBuild().viewMode = mode
+end
+
+function Adapter.GetShownTab()
+	return Adapter.GetBuild().viewMode:lower()
+end
+
+local UNDO_AREAS = {
+	tree = function(build) return build.spec end,
+	skills = function(build) return build.skillsTab end,
+	items = function(build) return build.itemsTab end,
+	config = function(build) return build.configTab end,
+}
+
+--- Undo or redo the last edit in one area, like Ctrl+Z on that tab.
+function Adapter.Undo(area, redo)
+	local build = Adapter.GetBuild()
+	local getter = UNDO_AREAS[tostring(area):lower()]
+	if not getter then
+		error("Unknown area '" .. tostring(area) .. "'. Use tree, skills, items or config", 0)
+	end
+	local target = getter(build)
+	local stack = redo and target.redo or target.undo
+	if not stack or #stack == 0 then
+		error("Nothing to " .. (redo and "redo" or "undo") .. " in " .. area, 0)
+	end
+	if redo then
+		target:Redo()
+	else
+		target:Undo()
+	end
+	build.buildFlag = true
+end
+
+-- Build files and codes ------------------------------------------------------------------
+
+function Adapter.HasBuild()
+	return main.mode == "BUILD" and main.modes["BUILD"].spec ~= nil
+end
+
+function Adapter.IsUnsaved()
+	return Adapter.HasBuild() and main.modes["BUILD"].unsaved and true or false
+end
+
+function Adapter.OpenNewBuild()
+	main:SetMode("BUILD", false, "Unnamed build")
+end
+
+function Adapter.OpenBuildXML(xmlText, name)
+	-- Check it first: PoB closes the open build before it finds out the XML is bad
+	local dbXML, errMsg = common.xml.ParseXML(xmlText)
+	if errMsg or not dbXML or not dbXML[1] or dbXML[1].elem ~= "PathOfBuilding2" then
+		error("That is not a Path of Building (PoE2) build" .. (errMsg and (": " .. tostring(errMsg)) or ""), 0)
+	end
+	main:SetMode("BUILD", false, name or "Imported build", xmlText)
+end
+
+--- Turns a share code into build XML, or returns nil if it is not one.
+function Adapter.DecodeBuildCode(code)
+	code = code:gsub("%s+", "")
+	if code == "" or code:match("[^%w%-_=+/]") then
+		return nil
+	end
+	local ok, xmlText = pcall(function()
+		return Inflate(common.base64.decode(code:gsub("-", "+"):gsub("_", "/")))
+	end)
+	if ok and type(xmlText) == "string" and xmlText:match("<PathOfBuilding") then
+		return xmlText
+	end
+	return nil
+end
+
+--- The share code for the open build, as the Import/Export tab generates it.
+function Adapter.EncodeBuildCode()
+	local build = Adapter.GetBuild()
+	local xmlText = build:SaveDB("code")
+	if not xmlText then
+		error("Path of Building could not serialise the build", 0)
+	end
+	return (common.base64.encode(Deflate(xmlText)):gsub("+", "-"):gsub("/", "_"))
+end
+
+--- Resolves a build name or relative path inside PoB's builds folder. Paths outside it are refused.
+local function resolveBuildFile(name)
+	name = tostring(name):gsub("\\", "/"):gsub("^%s+", ""):gsub("%s+$", "")
+	local root = main.buildPath:gsub("\\", "/")
+	if name:sub(1, #root):lower() == root:lower() then
+		name = name:sub(#root + 1)
+	end
+	if name == "" or name:match("^/") or name:match("^%a:") or name:match("%.%.") or name:match('[:%*%?"<>|%c]') then
+		error("Build files must be inside the builds folder: " .. main.buildPath, 0)
+	end
+	if not name:lower():match("%.xml$") then
+		name = name .. ".xml"
+	end
+	local subPath, fileName = name:match("^(.*/)([^/]+)$")
+	if not subPath then
+		subPath, fileName = "", name
+	end
+	return main.buildPath .. subPath .. fileName, (fileName:gsub("%.[xX][mM][lL]$", "")), subPath
+end
+
+local function fileExists(path)
+	local file = io.open(path, "r")
+	if file then
+		file:close()
+		return true
+	end
+	return false
+end
+
+function Adapter.OpenBuildFile(name)
+	local path, buildName = resolveBuildFile(name)
+	if not fileExists(path) then
+		error("No build file at " .. path, 0)
+	end
+	main:SetMode("BUILD", path, buildName)
+	return path
+end
+
+--- Saves the open build. With a name, saves it under that name in the builds folder.
+function Adapter.SaveBuild(name, overwrite)
+	local build = Adapter.GetBuild()
+	if name and name ~= "" then
+		local path, buildName, subPath = resolveBuildFile(name)
+		if path ~= build.dbFileName and fileExists(path) and not overwrite then
+			error("A build named '" .. buildName .. "' already exists. Pass force=true to overwrite it", 0)
+		end
+		if subPath ~= "" then
+			MakeDir(main.buildPath .. subPath)
+		end
+		build.dbFileName = path
+		build.buildName = buildName
+		build.dbFileSubPath = subPath
+	elseif not build.dbFileName then
+		error("This build has never been saved. Give it a name", 0)
+	end
+	if build:SaveDBFile() then
+		error("Path of Building could not write " .. tostring(build.dbFileName), 0)
+	end
+	build.spec:SetWindowTitleWithBuildClass()
+	return build.dbFileName
+end
+
+--- Build files and folders in one folder of the builds directory.
+function Adapter.ListBuildFiles(subPath)
+	subPath = tostring(subPath or ""):gsub("\\", "/")
+	if subPath ~= "" and not subPath:match("/$") then
+		subPath = subPath .. "/"
+	end
+	if subPath:match("%.%.") or subPath:match("^/") or subPath:match("^%a:") then
+		error("Folder must be inside the builds folder", 0)
+	end
+	local builds, folders = { }, { }
+	local handle = NewFileSearch(main.buildPath .. subPath .. "*.xml")
+	while handle do
+		builds[#builds + 1] = subPath .. handle:GetFileName():gsub("%.xml$", "")
+		if not handle:NextFile() then
+			break
+		end
+	end
+	handle = NewFileSearch(main.buildPath .. subPath .. "*", true)
+	while handle do
+		folders[#folders + 1] = subPath .. handle:GetFileName()
+		if not handle:NextFile() then
+			break
+		end
+	end
+	table.sort(builds)
+	table.sort(folders)
+	return builds, folders
+end
+
+--- Starts downloading a build from a build-site link. state.done is set when it finishes.
+function Adapter.DownloadBuildLink(link)
+	local state = { }
+	for _, site in ipairs(buildSites.websiteList) do
+		if link:match(site.matchURL) then
+			buildSites.DownloadBuild(link, site, function(isSuccess, data)
+				state.done = true
+				if isSuccess then
+					state.code = data
+				else
+					state.error = tostring(data)
+				end
+			end)
+			return state
+		end
+	end
+	local names = { }
+	for _, site in ipairs(buildSites.websiteList) do
+		names[#names + 1] = site.label
+	end
+	error("Not a link Path of Building can import. Supported sites: " .. table.concat(names, ", "), 0)
+end
+
+-- Character -----------------------------------------------------------------------------
+
+local function findByName(list, name, what)
+	local wanted = tostring(name):lower()
+	local names = { }
+	for id, entry in pairs(list) do
+		if entry.name:lower() == wanted then
+			return id, entry
+		end
+		names[#names + 1] = entry.name
+	end
+	table.sort(names)
+	error("Unknown " .. what .. " '" .. tostring(name) .. "'. Choices: " .. table.concat(names, ", "), 0)
+end
+
+--- Changes class. Refuses when that would wipe the tree, unless force is set.
+function Adapter.SetClass(name, force)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	local classId = findByName(spec.tree.classes, name, "class")
+	if classId == spec.curClassId then
+		return
+	end
+	if spec:CountAllocNodes() > 0 and not spec:IsClassConnected(classId) and not force then
+		error("Changing class to " .. name .. " resets the passive tree, because the tree is not connected to that class's start. Pass force=true to do it", 0)
+	end
+	spec:SelectClass(classId)
+	spec:AddUndoState()
+	spec:SetWindowTitleWithBuildClass()
+	build.treeTab.viewer.searchStrCached = ""
+	build.buildFlag = true
+end
+
+function Adapter.SetAscendancy(name)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	local ascendId = findByName(spec.tree.classes[spec.curClassId].classes, name, "ascendancy for " .. spec.curClassName)
+	if ascendId ~= spec.curAscendClassId then
+		spec:SelectAscendClass(ascendId)
+		spec:AddUndoState()
+		spec:SetWindowTitleWithBuildClass()
+		build.buildFlag = true
+	end
+end
+
+function Adapter.SetLevel(level)
+	local build = Adapter.GetBuild()
+	level = math.floor(tonumber(level) or 0)
+	if level < 1 or level > 100 then
+		error("Level must be between 1 and 100", 0)
+	end
+	build.characterLevel = level
+	build.characterLevelAutoMode = false
+	build.controls.characterLevel:SetText(level)
+	build.controls.levelScalingButton.label = "Manual"
+	build.configTab:BuildModList()
+	build.modFlag = true
+	build.buildFlag = true
+end
+
+-- Passive tree ---------------------------------------------------------------------------
+
+local ATTRIBUTES = { str = 1, strength = 1, dex = 2, dexterity = 2, int = 3, intelligence = 3 }
+local ATTRIBUTE_NAMES = { "Strength", "Dexterity", "Intelligence" }
+local HIDDEN_NODE_TYPES = { ClassStart = true, AscendClassStart = true, OnlyImage = true, Mastery = true }
+
+local function describeNode(node, withStats)
+	local out = {
+		id = node.id,
+		name = node.dn,
+		type = node.isAttribute and "Attribute" or node.type,
+		ascendancy = node.ascendancyName,
+		allocated = node.alloc and true or false,
+		weaponSet = (node.alloc and (node.allocMode or 0) > 0) and node.allocMode or nil,
+	}
+	if not node.alloc then
+		out.pointsToReach = node.path and #node.path or nil
+		out.reachable = node.path ~= nil
+	end
+	if withStats then
+		local stats = { }
+		for _, line in ipairs(node.sd or { }) do
+			if line ~= " " then
+				stats[#stats + 1] = Adapter.Plain(line)
+			end
+		end
+		out.stats = stats
+	end
+	return out
+end
+
+--- True for ascendancy nodes of an ascendancy the character has not picked.
+local function isOtherAscendancy(spec, node)
+	return node.ascendancyName and node.ascendancyName ~= spec.curAscendClassBaseName and node.ascendancyName ~= spec.curAscendClassName
+end
+
+--- Finds a node by id, or by exact name when only one node has that name.
+function Adapter.FindNode(idOrName)
+	local spec = Adapter.GetBuild().spec
+	local id = tonumber(idOrName)
+	if id then
+		local node = spec.nodes[id]
+		if not node or HIDDEN_NODE_TYPES[node.type] then
+			error("No passive node with id " .. tostring(idOrName), 0)
+		end
+		return node
+	end
+	local wanted = tostring(idOrName):lower()
+	local matches = { }
+	for _, node in pairs(spec.nodes) do
+		if not HIDDEN_NODE_TYPES[node.type] and node.dn and node.dn:lower() == wanted and not isOtherAscendancy(spec, node) then
+			matches[#matches + 1] = node
+		end
+	end
+	if #matches == 0 then
+		error("No passive node named '" .. tostring(idOrName) .. "'. Use search_nodes to find it", 0)
+	elseif #matches > 1 then
+		error(#matches .. " passive nodes are named '" .. tostring(idOrName) .. "'. Use search_nodes and pass the id of the one you want", 0)
+	end
+	return matches[1]
+end
+
+--- Passive nodes whose name or stat text contains every word of the query, nearest first.
+function Adapter.SearchNodes(query, options)
+	local spec = Adapter.GetBuild().spec
+	options = options or { }
+	local words = { }
+	for word in tostring(query or ""):lower():gmatch("%S+") do
+		words[#words + 1] = word
+	end
+	local wantType = options.type and options.type:lower()
+	local found = { }
+	for _, node in pairs(spec.nodes) do
+		local nodeType = node.isAttribute and "attribute" or tostring(node.type):lower()
+		if not HIDDEN_NODE_TYPES[node.type] and node.dn
+			and (not wantType or nodeType == wantType)
+			and (options.allocated == nil or (node.alloc and true or false) == options.allocated)
+			and (options.allAscendancies or not isOtherAscendancy(spec, node)) then
+			local text = (node.dn .. "\n" .. table.concat(node.sd or { }, "\n")):lower()
+			local matched = true
+			for _, word in ipairs(words) do
+				if not text:find(word, 1, true) then
+					matched = false
+					break
+				end
+			end
+			if matched then
+				found[#found + 1] = node
+			end
+		end
+	end
+	table.sort(found, function(a, b)
+		local distA = a.alloc and 0 or (a.path and #a.path or 999)
+		local distB = b.alloc and 0 or (b.path and #b.path or 999)
+		if distA ~= distB then
+			return distA < distB
+		end
+		return a.id < b.id
+	end)
+	local limit = math.max(1, math.min(tonumber(options.limit) or 25, 200))
+	local list = { }
+	for index = 1, math.min(#found, limit) do
+		list[index] = describeNode(found[index], true)
+	end
+	return list, #found
+end
+
+function Adapter.GetPointCounts()
+	local build = Adapter.GetBuild()
+	local used, ascendancyUsed, _, sockets, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
+	return {
+		passivePointsUsed = used,
+		ascendancyPointsUsed = ascendancyUsed,
+		weaponSet1PointsUsed = weaponSet1,
+		weaponSet2PointsUsed = weaponSet2,
+		jewelSocketsAllocated = sockets,
+	}
+end
+
+--- Allocates a node and the shortest path to it. Returns the nodes that were added.
+function Adapter.AllocateNode(idOrName, options)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	options = options or { }
+	local node = Adapter.FindNode(idOrName)
+	if node.alloc then
+		error(node.dn .. " is already allocated", 0)
+	elseif not node.path then
+		error(node.dn .. " cannot be reached from the current tree", 0)
+	end
+	local weaponSet = tonumber(options.weaponSet) or 0
+	if weaponSet < 0 or weaponSet > 2 then
+		error("weaponSet must be 0 (normal), 1 or 2", 0)
+	end
+	if options.attribute then
+		local index = ATTRIBUTES[tostring(options.attribute):lower()]
+		if not index then
+			error("attribute must be Strength, Dexterity or Intelligence", 0)
+		end
+		spec.attributeIndex = index
+	end
+	local before = { }
+	for id in pairs(spec.allocNodes) do
+		before[id] = true
+	end
+	local nodeId, nodeName = node.id, node.dn
+	local previousMode = spec.allocMode
+	spec.allocMode = weaponSet
+	if node.isAttribute then
+		spec:SwitchAttributeNode(nodeId, spec.attributeIndex or 1)
+		node = spec.nodes[nodeId]
+	end
+	spec:AllocNode(node)
+	spec.allocMode = previousMode
+	local added = { }
+	for id, allocNode in pairs(spec.allocNodes) do
+		if not before[id] then
+			added[#added + 1] = describeNode(allocNode, false)
+		end
+	end
+	if #added == 0 then
+		error("Path of Building refused to allocate " .. nodeName .. " (no valid path in this weapon set mode)", 0)
+	end
+	spec:AddUndoState()
+	build.buildFlag = true
+	return added
+end
+
+--- Deallocates a node and everything that only connects to the tree through it.
+function Adapter.DeallocateNode(idOrName)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	local node = Adapter.FindNode(idOrName)
+	if not node.alloc then
+		error(node.dn .. " is not allocated", 0)
+	end
+	local removed = { }
+	for _, depNode in ipairs(node.depends) do
+		removed[#removed + 1] = { id = depNode.id, name = depNode.dn }
+	end
+	spec:DeallocNode(node)
+	spec:AddUndoState()
+	build.buildFlag = true
+	return removed
+end
+
+--- Changes which attribute an allocated attribute node gives.
+function Adapter.SetNodeAttribute(idOrName, attribute)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	local node = Adapter.FindNode(idOrName)
+	local index = ATTRIBUTES[tostring(attribute):lower()]
+	if not index then
+		error("attribute must be Strength, Dexterity or Intelligence", 0)
+	elseif not spec.tree.nodes[node.id] or not spec.tree.nodes[node.id].isAttribute then
+		error(node.dn .. " is not an attribute node", 0)
+	elseif not node.alloc then
+		error(node.dn .. " is not allocated. Use allocate_node with attribute", 0)
+	end
+	spec.attributeIndex = index
+	spec:SwitchAttributeNode(node.id, index)
+	spec:BuildAllDependsAndPaths()
+	spec:AddUndoState()
+	build.buildFlag = true
+	return ATTRIBUTE_NAMES[index]
+end
+
+function Adapter.ResetTree()
+	local build = Adapter.GetBuild()
+	build.spec:ResetNodes()
+	build.spec:BuildAllDependsAndPaths()
+	build.spec:AddUndoState()
+	build.buildFlag = true
+end
+
+--- The allocated nodes of the active tree.
+function Adapter.GetTree(withStats)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	local nodes = { }
+	for _, node in pairs(spec.allocNodes) do
+		if not HIDDEN_NODE_TYPES[node.type] then
+			nodes[#nodes + 1] = describeNode(node, withStats)
+		end
+	end
+	local rank = { Keystone = 1, Notable = 2, Socket = 3, Normal = 4 }
+	table.sort(nodes, function(a, b)
+		local rankA, rankB = rank[a.type] or 5, rank[b.type] or 5
+		if rankA ~= rankB then
+			return rankA < rankB
+		end
+		return a.id < b.id
+	end)
+	local result = Adapter.GetPointCounts()
+	result.className = spec.curClassName
+	result.ascendancyName = spec.curAscendClassName
+	result.treeName = spec.title or "Default"
+	result.nodes = nodes
+	return result
+end
+
+--- The allocated nodes of a tree spec by id, for comparing loadouts.
+local function allocatedNodes(spec)
+	local nodes = { }
+	for id, node in pairs(spec.allocNodes) do
+		if not HIDDEN_NODE_TYPES[node.type] then
+			nodes[id] = node
+		end
+	end
+	return nodes
+end
+
+-- Skills ---------------------------------------------------------------------------------
+
+local function describeGem(gemInstance, index)
+	local effect = gemInstance.gemData and gemInstance.gemData.grantedEffect or gemInstance.grantedEffect
+	return {
+		index = index,
+		name = gemInstance.nameSpec,
+		level = gemInstance.level,
+		quality = gemInstance.quality,
+		enabled = gemInstance.enabled and true or false,
+		count = (gemInstance.count or 1) ~= 1 and gemInstance.count or nil,
+		support = effect and effect.support and true or nil,
+		error = gemInstance.errMsg and Adapter.Plain(gemInstance.errMsg) or nil,
+	}
+end
+
+local function describeGroup(build, group, index)
+	local gems = { }
+	for gemIndex, gemInstance in ipairs(group.gemList) do
+		gems[gemIndex] = describeGem(gemInstance, gemIndex)
+	end
+	return {
+		index = index,
+		label = Adapter.Plain((group.label and group.label:match("%S")) and group.label or group.displayLabel or ""),
+		enabled = group.enabled and true or false,
+		isMainSkill = build.mainSocketGroup == index,
+		weaponSet = Adapter.Plain(build.skillsTab:GetSocketGroupWeaponSetLabel(group)),
+		grantedBy = group.source and Adapter.Plain(group.source) or nil,
+		gems = gems,
+	}
+end
+
+function Adapter.ListSkillGroups()
+	local build = Adapter.GetBuild()
+	local groups = { }
+	for index, group in ipairs(build.skillsTab.socketGroupList) do
+		groups[index] = describeGroup(build, group, index)
+	end
+	return groups
+end
+
+local function getGroup(build, index)
+	local group = build.skillsTab.socketGroupList[tonumber(index) or 0]
+	if not group then
+		error("No skill group " .. tostring(index) .. ". There are " .. #build.skillsTab.socketGroupList, 0)
+	end
+	return group
+end
+
+local function groupIndex(build, group)
+	for index, other in ipairs(build.skillsTab.socketGroupList) do
+		if other == group then
+			return index
+		end
+	end
+end
+
+--- Builds a gem entry the way the Skills tab does when a gem is typed in.
+local function makeGem(build, spec)
+	if type(spec) == "string" then
+		spec = { name = spec }
+	end
+	if type(spec) ~= "table" or type(spec.name) ~= "string" or spec.name == "" then
+		error("Each gem needs a name", 0)
+	end
+	local errMsg, gemData = build.skillsTab:FindSkillGem(spec.name)
+	if not gemData then
+		error("Unknown gem '" .. spec.name .. "'" .. (errMsg and (": " .. Adapter.Plain(errMsg)) or "") .. ". Use search_gems to find it", 0)
+	end
+	local gemInstance = {
+		nameSpec = gemData.name,
+		gemId = gemData.id,
+		level = tonumber(spec.level),
+		quality = tonumber(spec.quality) or build.skillsTab.defaultGemQuality or 0,
+		enabled = spec.enabled ~= false,
+		enableGlobal1 = true,
+		enableGlobal2 = true,
+		count = tonumber(spec.count) or 1,
+		corrupted = false,
+		corruptLevel = 0,
+	}
+	if not gemInstance.level then
+		gemInstance.new = true -- PoB then picks the gem's default level
+		gemInstance.level = 1
+	end
+	return gemInstance
+end
+
+local function afterSkillEdit(build, group)
+	local skillsTab = build.skillsTab
+	if group then
+		skillsTab.controls.groupList.selValue = group
+		skillsTab.controls.groupList.selIndex = groupIndex(build, group)
+		skillsTab:SetDisplayGroup(group)
+	end
+	skillsTab:AddUndoState()
+	build.buildFlag = true
+end
+
+--- Adds a skill group. gems is a list of names or { name, level, quality, enabled, count }.
+function Adapter.AddSkillGroup(gems, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	if type(gems) ~= "table" or #gems == 0 then
+		error("gems must list at least one gem", 0)
+	end
+	local group = { label = tostring(options.label or ""), enabled = options.enabled ~= false, gemList = { } }
+	for _, spec in ipairs(gems) do
+		group.gemList[#group.gemList + 1] = makeGem(build, spec)
+	end
+	table.insert(build.skillsTab.socketGroupList, group)
+	afterSkillEdit(build, group)
+	local index = #build.skillsTab.socketGroupList
+	if options.main then
+		build.mainSocketGroup = index
+		build.modFlag = true
+	end
+	return describeGroup(build, group, index)
+end
+
+function Adapter.RemoveSkillGroup(index)
+	local build = Adapter.GetBuild()
+	local skillsTab = build.skillsTab
+	index = tonumber(index)
+	local group = getGroup(build, index)
+	if group.source then
+		error("This skill group is granted by an item or passive and cannot be removed", 0)
+	end
+	table.remove(skillsTab.socketGroupList, index)
+	if skillsTab.displayGroup == group then
+		skillsTab:SetDisplayGroup()
+	end
+	skillsTab.controls.groupList.selValue = nil
+	if build.mainSocketGroup > index then
+		build.mainSocketGroup = build.mainSocketGroup - 1
+	end
+	if build.calcsTab.input.skill_number > index then
+		build.calcsTab.input.skill_number = build.calcsTab.input.skill_number - 1
+	end
+	build.mainSocketGroup = math.max(1, math.min(build.mainSocketGroup, #skillsTab.socketGroupList))
+	afterSkillEdit(build)
+end
+
+--- Adds, changes or removes one gem in a group. gemIndex nil adds at the end.
+function Adapter.SetGem(groupNumber, gemIndex, change)
+	local build = Adapter.GetBuild()
+	local group = getGroup(build, groupNumber)
+	gemIndex = tonumber(gemIndex)
+	if change.remove then
+		if not gemIndex or not group.gemList[gemIndex] then
+			error("No gem " .. tostring(gemIndex) .. " in that group", 0)
+		elseif gemIndex == 1 and group.source then
+			error("This gem is granted by an item or passive and cannot be removed", 0)
+		end
+		table.remove(group.gemList, gemIndex)
+	elseif not gemIndex or gemIndex == #group.gemList + 1 then
+		group.gemList[#group.gemList + 1] = makeGem(build, change)
+	else
+		local gemInstance = group.gemList[gemIndex]
+		if not gemInstance then
+			error("No gem " .. tostring(gemIndex) .. " in that group. It has " .. #group.gemList, 0)
+		end
+		if change.name and change.name ~= "" then
+			gemInstance = makeGem(build, { name = change.name, level = change.level, quality = change.quality or gemInstance.quality, enabled = gemInstance.enabled, count = gemInstance.count })
+			group.gemList[gemIndex] = gemInstance
+		end
+		if change.level ~= nil then
+			gemInstance.level = tonumber(change.level) or gemInstance.level
+		end
+		if change.quality ~= nil then
+			gemInstance.quality = tonumber(change.quality) or gemInstance.quality
+		end
+		if change.enabled ~= nil then
+			gemInstance.enabled = change.enabled and true or false
+		end
+		if change.count ~= nil then
+			gemInstance.count = tonumber(change.count) or 1
+		end
+	end
+	afterSkillEdit(build, group)
+	return describeGroup(build, group, groupIndex(build, group))
+end
+
+--- Changes a group's label or enabled state.
+function Adapter.SetSkillGroup(groupNumber, change)
+	local build = Adapter.GetBuild()
+	local group = getGroup(build, groupNumber)
+	if change.label ~= nil then
+		group.label = tostring(change.label)
+	end
+	if change.enabled ~= nil then
+		group.enabled = change.enabled and true or false
+	end
+	afterSkillEdit(build, group)
+	return describeGroup(build, group, tonumber(groupNumber))
+end
+
+--- Picks the main skill: the group, and optionally which active skill inside it.
+function Adapter.SetMainSkill(groupNumber, activeSkillIndex)
+	local build = Adapter.GetBuild()
+	local group = getGroup(build, groupNumber)
+	build.mainSocketGroup = tonumber(groupNumber)
+	if activeSkillIndex then
+		group.mainActiveSkill = tonumber(activeSkillIndex) or 1
+	end
+	build.modFlag = true
+	build.buildFlag = true
+end
+
+--- Splits a query into lower-case words.
+local function queryWords(query)
+	local words = { }
+	for word in tostring(query or ""):lower():gmatch("%S+") do
+		words[#words + 1] = word
+	end
+	return words
+end
+
+local function hasAllWords(text, words)
+	for _, word in ipairs(words) do
+		if not text:find(word, 1, true) then
+			return false
+		end
+	end
+	return true
+end
+
+--- Sorts by name, cuts the list to the limit, and returns it with the full count.
+local function sortAndLimit(found, limit, default, max)
+	table.sort(found, function(a, b)
+		return a.name < b.name
+	end)
+	limit = math.max(1, math.min(tonumber(limit) or default, max))
+	local total = #found
+	for index = total, limit + 1, -1 do
+		found[index] = nil
+	end
+	return found, total
+end
+
+--- Gems whose name or tags contain every word of the query.
+function Adapter.SearchGems(query, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local words = queryWords(query)
+	local found = { }
+	for _, gemData in pairs(build.data.gems) do
+		local effect = gemData.grantedEffect
+		local isSupport = effect and effect.support and true or false
+		if effect and not effect.hideFromSideBar and (options.support == nil or options.support == isSupport) then
+			local text = (gemData.name .. " " .. (gemData.tagString or "") .. " " .. (gemData.gemType or "")):lower()
+			if hasAllWords(text, words) then
+				found[#found + 1] = {
+					name = gemData.name,
+					type = gemData.gemType,
+					tags = gemData.tagString,
+					support = isSupport,
+					tier = gemData.Tier,
+					maxLevel = gemData.naturalMaxLevel,
+					weapon = gemData.weaponRequirements,
+					description = type(effect.description) == "string" and Adapter.Plain(effect.description) or nil,
+				}
+			end
+		end
+	end
+	return sortAndLimit(found, options.limit, 25, 200)
+end
+
+-- Items -----------------------------------------------------------------------------------
+
+local function modLines(item)
+	local lines = { }
+	for _, listName in ipairs(MOD_LINE_LISTS) do
+		for _, modLine in ipairs(item[listName] or { }) do
+			if item:CheckModLineVariant(modLine) then
+				lines[#lines + 1] = Adapter.Plain(modLine.line)
+			end
+		end
+	end
+	return lines
+end
+
+local function describeItem(item, full)
+	local out = {
+		id = item.id,
+		name = Adapter.Plain(item.name or ""),
+		base = item.baseName,
+		type = item.type,
+		rarity = item.rarity,
+	}
+	if full then
+		out.mods = modLines(item)
+	end
+	return out
+end
+
+local function getItem(build, id)
+	local item = build.itemsTab.items[tonumber(id) or 0]
+	if not item then
+		error("No item with id " .. tostring(id) .. ". Use list_items", 0)
+	end
+	return item
+end
+
+local function getSlot(build, slotName)
+	local wanted = tostring(slotName):lower()
+	for name, slot in pairs(build.itemsTab.slots) do
+		if name:lower() == wanted then
+			return slot
+		end
+	end
+	local names = { }
+	for _, slot in ipairs(build.itemsTab.orderedSlots) do
+		if slot:IsShown() then
+			names[#names + 1] = slot.slotName
+		end
+	end
+	error("Unknown slot '" .. tostring(slotName) .. "'. Slots in use: " .. table.concat(names, ", "), 0)
+end
+
+--- Equipped items by slot, and the items in the build that are not equipped.
+function Adapter.ListItems(full)
+	local build = Adapter.GetBuild()
+	local itemsTab = build.itemsTab
+	local equipped, usedIds = { }, { }
+	for _, slot in ipairs(itemsTab.orderedSlots) do
+		local item = slot.selItemId ~= 0 and itemsTab.items[slot.selItemId]
+		if item then
+			usedIds[item.id] = true
+			local entry = describeItem(item, full)
+			entry.slot = slot.slotName
+			equipped[#equipped + 1] = entry
+		elseif slot:IsShown() and not slot.nodeId and not slot.slotName:match("Socket") then
+			equipped[#equipped + 1] = { slot = slot.slotName, empty = true }
+		end
+	end
+	local unequipped = { }
+	for _, id in ipairs(itemsTab.itemOrderList) do
+		if not usedIds[id] and itemsTab.items[id] then
+			unequipped[#unequipped + 1] = describeItem(itemsTab.items[id], full)
+		end
+	end
+	return {
+		itemSet = itemsTab.activeItemSet and (itemsTab.activeItemSet.title or "Default") or nil,
+		equipped = equipped,
+		unequipped = unequipped,
+	}
+end
+
+--- One item in full, with the item text PoB would copy to the clipboard.
+function Adapter.GetItem(id)
+	local build = Adapter.GetBuild()
+	local item = getItem(build, id)
+	local out = describeItem(item, true)
+	out.text = item.raw and Adapter.Plain(item.raw) or nil
+	return out
+end
+
+--- Equips an item of the build in a slot (or its natural slot).
+function Adapter.EquipItem(id, slotName)
+	local build = Adapter.GetBuild()
+	local itemsTab = build.itemsTab
+	local item = getItem(build, id)
+	local slot = getSlot(build, slotName or item:GetPrimarySlot())
+	if not itemsTab:IsItemValidForSlot(item, slot.slotName) then
+		error(Adapter.Plain(item.name) .. " cannot go in " .. slot.slotName, 0)
+	end
+	slot:SetSelItemId(item.id)
+	itemsTab:PopulateSlots()
+	itemsTab:AddUndoState()
+	build.buildFlag = true
+	return slot.slotName
+end
+
+--- Parses item text (as copied from the game or PoB) and adds it to the build.
+function Adapter.AddItem(text, options)
+	local build = Adapter.GetBuild()
+	local itemsTab = build.itemsTab
+	options = options or { }
+	local item = new("Item"):Item(tostring(text))
+	if not item.base then
+		error("Path of Building could not read that item: no known base type was found in the text", 0)
+	end
+	itemsTab:CopyAnointsAndAugments(item, main.migrateAugments, false)
+	item:NormaliseQuality()
+	item:BuildModList()
+	local slot
+	if options.equip ~= false then
+		slot = getSlot(build, options.slot or item:GetPrimarySlot())
+		if not itemsTab:IsItemValidForSlot(item, slot.slotName) then
+			error(Adapter.Plain(item.name) .. " cannot go in " .. slot.slotName, 0)
+		end
+	end
+	itemsTab:AddItem(item, true)
+	if slot then
+		slot:SetSelItemId(item.id)
+	end
+	itemsTab:PopulateSlots()
+	itemsTab:AddUndoState()
+	build.buildFlag = true
+	local out = describeItem(item, true)
+	out.slot = slot and slot.slotName or nil
+	return out
+end
+
+function Adapter.UnequipSlot(slotName)
+	local build = Adapter.GetBuild()
+	local slot = getSlot(build, slotName)
+	if slot.selItemId == 0 then
+		error(slot.slotName .. " is already empty", 0)
+	end
+	slot:SetSelItemId(0)
+	build.itemsTab:PopulateSlots()
+	build.itemsTab:AddUndoState()
+	build.buildFlag = true
+end
+
+function Adapter.DeleteItem(id)
+	local build = Adapter.GetBuild()
+	local item = getItem(build, id)
+	local name = Adapter.Plain(item.name)
+	build.itemsTab:DeleteItem(item)
+	build.buildFlag = true
+	return name
+end
+
+--- Unique items in PoB's database whose name, type or mod text contains every word of the query.
+function Adapter.SearchUniques(query, options)
+	options = options or { }
+	local words = queryWords(query)
+	local wantType = options.type and options.type:lower()
+	local found = { }
+	for _, item in pairs(main.uniqueDB.list) do
+		if not wantType or tostring(item.type):lower() == wantType then
+			local lines = modLines(item)
+			local text = (tostring(item.name) .. "\n" .. tostring(item.type) .. "\n" .. table.concat(lines, "\n")):lower()
+			if hasAllWords(text, words) then
+				found[#found + 1] = { name = Adapter.Plain(item.name), base = item.baseName, type = item.type, mods = lines }
+			end
+		end
+	end
+	return sortAndLimit(found, options.limit, 15, 100)
+end
+
+--- Item text for a unique from PoB's database, ready for AddItem.
+function Adapter.GetUniqueText(name)
+	local wanted = tostring(name):lower():gsub("^the ", "")
+	for _, item in pairs(main.uniqueDB.list) do
+		local full = Adapter.Plain(item.name):lower():gsub("^the ", "")
+		if full == wanted or full:match("^(.-),") == wanted then
+			return item.raw or item:BuildRaw()
+		end
+	end
+	error("No unique named '" .. tostring(name) .. "' in Path of Building. Use search_uniques", 0)
+end
+
+-- Configuration ---------------------------------------------------------------------------
+
+local function configVars()
+	return require("Modules.ConfigOptions")
+end
+
+local function describeConfigVar(configTab, varData, section)
+	local control = configTab.varControls[varData.var]
+	local out = {
+		name = varData.var,
+		label = (Adapter.Plain(varData.label or ""):gsub(":%s*$", "")),
+		section = section,
+		type = varData.type,
+		value = configTab.input[varData.var],
+		applies = control and control:IsShown() and true or false,
+	}
+	if out.value == nil and configTab.placeholder[varData.var] ~= nil then
+		out.default = configTab.placeholder[varData.var]
+	end
+	if varData.type == "list" and type(varData.list) == "table" then
+		local choices = { }
+		for _, choice in ipairs(varData.list) do
+			choices[#choices + 1] = { value = choice.val, label = Adapter.Plain(choice.label or tostring(choice.val)) }
+		end
+		out.choices = choices
+	end
+	if type(varData.tooltip) == "string" then
+		out.help = Adapter.Plain(varData.tooltip)
+	end
+	return out
+end
+
+--- Options of the Configuration tab. By default only those that apply to this build or are set.
+function Adapter.ListConfigOptions(filter, includeAll)
+	local build = Adapter.GetBuild()
+	local configTab = build.configTab
+	filter = filter and filter:lower()
+	local options = { }
+	local section
+	for _, varData in ipairs(configVars()) do
+		if varData.section then
+			section = varData.section
+		elseif varData.var and varData.type and section ~= "Custom Modifiers" then
+			local entry = describeConfigVar(configTab, varData, section)
+			local isSet = entry.value ~= nil and entry.value ~= false
+			local matches = not filter or (entry.name .. " " .. entry.label .. " " .. tostring(section)):lower():find(filter, 1, true)
+			if matches and (includeAll or filter or entry.applies or isSet) then
+				options[#options + 1] = entry
+			end
+		end
+	end
+	return options
+end
+
+--- Sets one Configuration tab option by its name. A nil value clears it.
+function Adapter.SetConfigOption(name, value)
+	local build = Adapter.GetBuild()
+	local configTab = build.configTab
+	local varData
+	for _, candidate in ipairs(configVars()) do
+		if candidate.var == name then
+			varData = candidate
+			break
+		end
+	end
+	if not varData then
+		error("Unknown config option '" .. tostring(name) .. "'. Use list_config_options with a filter to find its name", 0)
+	end
+	local input = configTab.configSets[configTab.activeConfigSetId].input
+	if value == nil then
+		input[name] = nil
+	elseif varData.type == "check" then
+		if type(value) ~= "boolean" then
+			error(name .. " is a checkbox: pass true or false", 0)
+		end
+		input[name] = value
+	elseif varData.type == "count" or varData.type == "integer" or varData.type == "countAllowZero" or varData.type == "float" then
+		local number = tonumber(value)
+		if not number then
+			error(name .. " needs a number", 0)
+		end
+		input[name] = number
+	elseif varData.type == "list" then
+		local matched
+		for _, choice in ipairs(varData.list) do
+			if choice.val == value or tostring(choice.val):lower() == tostring(value):lower() or Adapter.Plain(choice.label or ""):lower() == tostring(value):lower() then
+				matched = choice
+				break
+			end
+		end
+		if not matched then
+			local names = { }
+			for _, choice in ipairs(varData.list) do
+				names[#names + 1] = tostring(choice.val)
+			end
+			error(name .. " must be one of: " .. table.concat(names, ", "), 0)
+		end
+		input[name] = matched.val
+	else
+		input[name] = tostring(value)
+	end
+	configTab:UpdateControls()
+	configTab:AddUndoState()
+	configTab:BuildModList()
+	build.buildFlag = true
+	return input[name]
+end
+
+--- The custom modifier groups of the Configuration tab.
+function Adapter.GetCustomModifiers()
+	local configTab = Adapter.GetBuild().configTab
+	local groups = { }
+	for index, block in ipairs(configTab.configSets[configTab.activeConfigSetId].customModsList or { }) do
+		groups[index] = { index = index, title = block.title, enabled = block.enabled and true or false, text = block.text or "" }
+	end
+	return groups
+end
+
+--- Replaces the text of one custom modifier group. No title means the first group; a new title adds a group.
+function Adapter.SetCustomModifiers(text, title, enabled)
+	local build = Adapter.GetBuild()
+	local configTab = build.configTab
+	local list = configTab.configSets[configTab.activeConfigSetId].customModsList
+	local block
+	if not title then
+		block = list[1]
+	else
+		for _, candidate in ipairs(list) do
+			if candidate.title == title then
+				block = candidate
+				break
+			end
+		end
+	end
+	if not block then
+		block = { title = title or "Default", enabled = true, text = "" }
+		table.insert(list, block)
+	end
+	block.text = tostring(text or "")
+	if enabled ~= nil then
+		block.enabled = enabled and true or false
+	end
+	configTab:UpdateCustomModsControls()
+	configTab:AddUndoState()
+	configTab:BuildModList()
+	build.buildFlag = true
+	return Adapter.GetCustomModifiers()
+end
+
+-- Notes -----------------------------------------------------------------------------------
+
+function Adapter.GetNotes()
+	return Adapter.GetBuild().notesTab.controls.edit.buf or ""
+end
+
+function Adapter.SetNotes(text)
+	local build = Adapter.GetBuild()
+	build.notesTab.controls.edit:SetText(tostring(text or ""))
+	build.notesTab.modFlag = true
+end
+
+-- Loadouts -------------------------------------------------------------------------------
+
+local function loadoutName(spec)
+	return spec.title or "Default"
+end
+
+--- Loadouts as PoB lists them: sets of tree, items, skills and config that share a name.
+function Adapter.ListLoadouts()
+	local build = Adapter.GetBuild()
+	local activeSpec = build.treeTab.specList[build.treeTab.activeSpec]
+	local loadouts = { }
+	for index, spec in ipairs(build.treeTab.specList) do
+		local used, ascendancyUsed = spec:CountAllocNodes()
+		loadouts[index] = {
+			name = loadoutName(spec),
+			active = spec == activeSpec,
+			className = spec.curClassName,
+			ascendancyName = spec.curAscendClassName,
+			passivePointsUsed = used,
+			ascendancyPointsUsed = ascendancyUsed,
+		}
+	end
+	return loadouts
+end
+
+local function findLoadout(build, name)
+	local names = { }
+	for index, spec in ipairs(build.treeTab.specList) do
+		if loadoutName(spec) == name then
+			return build:GetLoadoutByName(name), spec, index
+		end
+		names[#names + 1] = loadoutName(spec)
+	end
+	error("No loadout named '" .. tostring(name) .. "'. Loadouts: " .. table.concat(names, ", "), 0)
+end
+
+local function checkNewLoadoutName(build, name)
+	name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if name == "" then
+		error("The loadout needs a name", 0)
+	end
+	for _, spec in ipairs(build.treeTab.specList) do
+		if loadoutName(spec) == name then
+			error("A loadout named '" .. name .. "' already exists", 0)
+		end
+	end
+	return name
+end
+
+function Adapter.GetActiveLoadoutName()
+	local build = Adapter.GetBuild()
+	local spec = build.treeTab.specList[build.treeTab.activeSpec]
+	return spec and loadoutName(spec) or nil
+end
+
+--- Creates a loadout and makes it active. copyFrom names the loadout to copy; nil makes an empty one.
+function Adapter.CreateLoadout(name, copyFrom)
+	local build = Adapter.GetBuild()
+	name = checkNewLoadoutName(build, name)
+	if copyFrom then
+		findLoadout(build, copyFrom)
+		build:CopyLoadout(copyFrom, name)
+	else
+		build:NewLoadout(name)
+	end
+	build:SyncLoadouts()
+	build.buildFlag = true
+end
+
+function Adapter.SetActiveLoadout(name)
+	local build = Adapter.GetBuild()
+	local loadout = findLoadout(build, name)
+	build:SetActiveLoadout(loadout)
+	build.buildFlag = true
+end
+
+function Adapter.RenameLoadout(name, newName)
+	local build = Adapter.GetBuild()
+	findLoadout(build, name)
+	newName = checkNewLoadoutName(build, newName)
+	build:RenameLoadout(name, newName)
+	build:SyncLoadouts()
+	return newName
+end
+
+--- Deletes a loadout and returns the name of the one that becomes active.
+function Adapter.DeleteLoadout(name)
+	local build = Adapter.GetBuild()
+	local _, _, index = findLoadout(build, name)
+	if #build.treeTab.specList <= 1 then
+		error("A build must keep at least one loadout", 0)
+	end
+	local nextName = loadoutName(build.treeTab.specList[index == 1 and 2 or index - 1])
+	build:DeleteLoadout(name, nextName)
+	build:SyncLoadouts()
+	build.buildFlag = true
+	return nextName
+end
+
+--- Nodes allocated in the parent loadout's tree but not in the child's: what a player would have to refund.
+function Adapter.CompareLoadoutTrees(parentName, childName)
+	local build = Adapter.GetBuild()
+	local _, parentSpec = findLoadout(build, parentName)
+	local _, childSpec = findLoadout(build, childName)
+	local childNodes = allocatedNodes(childSpec)
+	local missing = { }
+	for id, node in pairs(allocatedNodes(parentSpec)) do
+		if not childNodes[id] then
+			missing[#missing + 1] = { id = id, name = node.dn, type = node.type }
+		end
+	end
+	table.sort(missing, function(a, b)
+		return a.id < b.id
+	end)
+	return missing
+end
+
 return Adapter
