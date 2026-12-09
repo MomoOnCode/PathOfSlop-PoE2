@@ -300,6 +300,8 @@ the "Releases" section of the GitHub page.]])
 			end
 		end
 	end
+	local agentErr, agent = PLoadModule("Agent/Init") -- agent fork: MCP server, see src/Agent/
+	if agentErr then ConPrintf("Agent: %s", agentErr) else self.agent = agent end
 end
 
 function main:DetectUnicodeSupport()
