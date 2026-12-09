@@ -36,10 +36,11 @@ register({
 		query = schema.string("Words to look for, e.g. 'chaos' or 'slam'."),
 		support = schema.boolean("true for support gems only, false for skill gems only."),
 		limit = schema.integer("Most results to return. Default 25."),
+		offset = schema.integer("Skip this many results, to read the next page when total is larger than what came back."),
 	}),
 	readOnly = true,
 	handler = function(args)
-		local gems, total = adapter.SearchGems(args.query, { support = args.support, limit = args.limit })
+		local gems, total = adapter.SearchGems(args.query, { support = args.support, limit = args.limit, offset = args.offset })
 		return { total = total, gems = gems }
 	end,
 })
@@ -121,5 +122,19 @@ register({
 			adapter.SetMainSkill(args.group, args.active_skill)
 			return { mainSkill = adapter.GetBuildSummary().mainSkill }
 		end)
+	end,
+})
+
+register({
+	name = "get_gem",
+	description = "Everything Path of Building knows about one gem, as its tooltip shows it: level and attribute requirements, cost, cooldown or reservation, and its stat lines at a given level. Use it before choosing a skill or support, since search_gems only gives a one-line description.",
+	inputSchema = schema.input({
+		name = schema.string("Gem name, from search_gems."),
+		level = schema.integer("Gem level to show. Default is the level PoB would give a new gem."),
+		quality = schema.integer("Gem quality. Default 0."),
+	}, { "name" }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetGem(args.name, args.level, args.quality)
 	end,
 })

@@ -45,7 +45,7 @@ register({
 
 register({
 	name = "add_item",
-	description = "Add an item to the build and equip it. Give either item text (as copied from the game, the trade site or Path of Building) or the name of a unique from Path of Building's database.",
+	description = "Add an item to the build and equip it. Every call adds a new item, so calling it twice with the same item leaves two copies in the list (delete_item removes one). For a rare, look up real base names with search_bases and real modifier ranges with search_affixes first. Give either item text (as copied from the game, the trade site or Path of Building) or the name of a unique from Path of Building's database.",
 	inputSchema = schema.input({
 		text = schema.string("Item text. First lines are rarity, name and base type, then the modifier lines."),
 		unique = schema.string("Name of a unique item to take from Path of Building's database instead of text."),
@@ -96,5 +96,26 @@ register({
 		return change(function()
 			return { deleted = adapter.DeleteItem(args.item) }
 		end)
+	end,
+})
+
+register({
+	name = "search_bases",
+	description = "Find item base types: the base names a rare or magic item is written on. Filter by kind (e.g. Body Armour, Helmet, Quarterstaff, or with its sub-type: 'Body Armour Evasion/Energy Shield') and by level requirement, to find what a character at a given stage can wear. Results are highest level first and show defences, weapon numbers, requirements and implicit. Call with no arguments to list the kinds.",
+	inputSchema = schema.input({
+		query = schema.string("Words in the base name, kind or implicit."),
+		type = schema.string("Kind of item, as listed when called with no arguments."),
+		max_level = schema.integer("Highest level requirement, i.e. the character's level at that stage."),
+		min_level = schema.integer("Lowest level requirement."),
+		limit = schema.integer("Most results to return. Default 25."),
+		offset = schema.integer("Skip this many results, to read the next page."),
+	}),
+	readOnly = true,
+	handler = function(args)
+		if not args.query and not args.type and not args.max_level and not args.min_level then
+			return { types = adapter.ListBaseTypes() }
+		end
+		local bases, total = adapter.SearchBases(args.query, { type = args.type, maxLevel = args.max_level, minLevel = args.min_level, limit = args.limit, offset = args.offset })
+		return { total = total, bases = bases }
 	end,
 })

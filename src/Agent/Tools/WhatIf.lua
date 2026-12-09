@@ -36,7 +36,7 @@ register({
 
 register({
 	name = "rank_nodes",
-	description = "Rank passive nodes by how much each would add to one stat, like the tree's node power heat map. Each unallocated node within max_distance points is costed together with the path to reach it, and results are sorted by gain per point. With allocated=true, ranks the nodes already taken by what removing each (and what depends on it) would lose, least valuable first, to find points worth moving. Takes a few seconds; the window pauses while it runs.",
+	description = "Rank passive nodes by how much each would add to one stat, like the tree's node power heat map. The ranking and its point costs are only true for the tree as it is now: after any allocation, paths get shorter and values change, so rank again rather than working down an old list. For a skill PoB gives no DPS for (triggered skills, for example), rank by AverageDamage instead. Each unallocated node within max_distance points is costed together with the path to reach it, and results are sorted by gain per point. With allocated=true, ranks the nodes already taken by what removing each (and what depends on it) would lose, least valuable first, to find points worth moving. Takes a few seconds; the window pauses while it runs.",
 	inputSchema = schema.input({
 		stat = statParam,
 		max_distance = schema.integer("Furthest node to consider, in points needed to reach it. Default 3, at most 10. Larger is slower."),

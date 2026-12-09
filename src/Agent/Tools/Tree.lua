@@ -16,10 +16,11 @@ register({
 		type = schema.string("Only this kind of node.", { "normal", "notable", "keystone", "socket", "attribute" }),
 		allocated = schema.boolean("true for allocated nodes only, false for unallocated only."),
 		limit = schema.integer("Most results to return. Default 25."),
+		offset = schema.integer("Skip this many results, to read the next page when total is larger than what came back."),
 	}),
 	readOnly = true,
 	handler = function(args)
-		local nodes, total = adapter.SearchNodes(args.query, { type = args.type, allocated = args.allocated, limit = args.limit })
+		local nodes, total = adapter.SearchNodes(args.query, { type = args.type, allocated = args.allocated, limit = args.limit, offset = args.offset })
 		return { total = total, nodes = nodes }
 	end,
 })
@@ -36,16 +37,17 @@ register({
 
 register({
 	name = "allocate_node",
-	description = "Allocate a passive node, along with the shortest path to it from the current tree. Returns the nodes added and the stats that changed.",
+	description = "Allocate a passive node, along with the shortest path to it from the current tree. Returns the nodes added in path order, the stats that changed, and the passive points used and left for the build's level (set_level first when planning a stage).",
 	inputSchema = schema.input({
 		node = nodeParam,
 		attribute = attributeParam,
+		attributes = schema.list("Choice for each attribute node on the path, nearest to the current tree first, when they should differ. The last one repeats for any further nodes.", { type = "string", enum = { "Strength", "Dexterity", "Intelligence" } }),
 		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
 	}, { "node" }),
 	handler = function(args)
 		return change(function()
-			local added = adapter.AllocateNode(args.node, { attribute = args.attribute, weaponSet = args.weapon_set })
-			local result = adapter.GetPointCounts()
+			local added = adapter.AllocateNode(args.node, { attribute = args.attribute, attributes = args.attributes, weaponSet = args.weapon_set })
+			local result = adapter.GetPointBudget()
 			result.allocated = added
 			return result
 		end)

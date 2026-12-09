@@ -651,6 +651,18 @@ local function describeNode(node, withStats)
 	if not node.alloc then
 		out.pointsToReach = node.path and #node.path or nil
 		out.reachable = node.path ~= nil
+		if not node.path then
+			local spec = Adapter.GetBuild().spec
+			if node.ascendancyName and node.ascendancyName ~= spec.curAscendClassBaseName and node.ascendancyName ~= spec.curAscendClassName then
+				out.unreachableBecause = "it belongs to the " .. node.ascendancyName .. " ascendancy, which this character has not chosen"
+			elseif node.recipe and #node.recipe >= 1 then
+				out.unreachableBecause = "it is not connected to the tree: it can only be gained by anointing it onto an amulet (set_anoint)"
+			elseif node.unlockConstraint then
+				out.unreachableBecause = "it is locked until another node is allocated"
+			else
+				out.unreachableBecause = "nothing allocated connects to it (for example it sits behind another class's start or an unchosen ascendancy)"
+			end
+		end
 	end
 	if withStats then
 		local stats = { }
@@ -733,9 +745,10 @@ function Adapter.SearchNodes(query, options)
 		return a.id < b.id
 	end)
 	local limit = math.max(1, math.min(tonumber(options.limit) or 25, 200))
+	local offset = math.max(0, tonumber(options.offset) or 0)
 	local list = { }
-	for index = 1, math.min(#found, limit) do
-		list[index] = describeNode(found[index], true)
+	for index = offset + 1, math.min(#found, offset + limit) do
+		list[#list + 1] = describeNode(found[index], true)
 	end
 	return list, #found
 end
@@ -785,12 +798,41 @@ function Adapter.AllocateNode(idOrName, options)
 		spec:SwitchAttributeNode(nodeId, spec.attributeIndex or 1)
 		node = spec.nodes[nodeId]
 	end
+	local pathIds = { }
+	for index, pathNode in ipairs(node.path) do
+		pathIds[index] = pathNode.id
+	end
 	spec:AllocNode(node)
 	spec.allocMode = previousMode
+	-- Attribute nodes on the way can each take their own choice, nearest first
+	if type(options.attributes) == "table" and #options.attributes > 0 then
+		local position, switched = 0, false
+		for index = #pathIds, 1, -1 do
+			local pathNode = spec.nodes[pathIds[index]]
+			if pathNode and pathNode.alloc and not before[pathNode.id] and spec.tree.nodes[pathNode.id] and spec.tree.nodes[pathNode.id].isAttribute then
+				position = position + 1
+				local choice = options.attributes[position] or options.attributes[#options.attributes]
+				local index = ATTRIBUTES[tostring(choice):lower()]
+				if not index then
+					error("attributes must each be Strength, Dexterity or Intelligence", 0)
+				end
+				spec:SwitchAttributeNode(pathNode.id, index)
+				switched = true
+			end
+		end
+		if switched then
+			spec:BuildAllDependsAndPaths()
+		end
+	end
 	local added = { }
-	for id, allocNode in pairs(spec.allocNodes) do
-		if not before[id] then
-			added[#added + 1] = describeNode(allocNode, false)
+	for index = #pathIds, 1, -1 do
+		local allocNode = spec.allocNodes[pathIds[index]]
+		if allocNode and not before[allocNode.id] then
+			local entry = describeNode(allocNode, false)
+			if spec.tree.nodes[allocNode.id] and spec.tree.nodes[allocNode.id].isAttribute then
+				entry.attribute = allocNode.dn
+			end
+			added[#added + 1] = entry
 		end
 	end
 	if #added == 0 then
@@ -1120,16 +1162,18 @@ local function hasAllWords(text, words)
 end
 
 --- Sorts by name, cuts the list to the limit, and returns it with the full count.
-local function sortAndLimit(found, limit, default, max)
+local function sortAndLimit(found, limit, default, max, offset)
 	table.sort(found, function(a, b)
 		return a.name < b.name
 	end)
 	limit = math.max(1, math.min(tonumber(limit) or default, max))
+	offset = math.max(0, tonumber(offset) or 0)
 	local total = #found
-	for index = total, limit + 1, -1 do
-		found[index] = nil
+	local page = { }
+	for index = offset + 1, math.min(total, offset + limit) do
+		page[#page + 1] = found[index]
 	end
-	return found, total
+	return page, total
 end
 
 --- Gems whose name or tags contain every word of the query.
@@ -1157,7 +1201,7 @@ function Adapter.SearchGems(query, options)
 			end
 		end
 	end
-	return sortAndLimit(found, options.limit, 25, 200)
+	return sortAndLimit(found, options.limit, 25, 200, options.offset)
 end
 
 -- Items -----------------------------------------------------------------------------------
@@ -3164,6 +3208,130 @@ end
 function Adapter.TradeSearchDone(searchId)
 	local search = trade.searches[searchId]
 	return not search or search.done
+end
+
+-- Lookups an agent needs when writing gear and choosing gems ---------------------------------
+
+--- Item base types, e.g. to find the evasion body armours a level 40 character can wear.
+function Adapter.SearchBases(query, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local words = queryWords(query)
+	local wantedType = options.type and tostring(options.type):lower() or nil
+	local maxLevel, minLevel = tonumber(options.maxLevel), tonumber(options.minLevel)
+	local found = { }
+	for name, base in pairs(build.data.itemBases) do
+		local level = base.req and base.req.level or 1
+		local kind = base.type .. (base.subType and (" " .. base.subType) or "")
+		if not base.hidden and (not wantedType or base.type:lower() == wantedType or kind:lower() == wantedType)
+			and (not maxLevel or level <= maxLevel) and (not minLevel or level >= minLevel)
+			and hasAllWords((name .. " " .. kind .. " " .. (base.implicit or "")):lower(), words) then
+			local entry = { name = name, type = base.type, subType = base.subType, level = level, requirements = base.req, sockets = base.socketLimit }
+			if base.implicit then
+				entry.implicit = Adapter.Plain(base.implicit)
+			end
+			if base.armour then
+				entry.defences = base.armour
+			end
+			if base.weapon then
+				local weapon = base.weapon
+				entry.weapon = {
+					physicalDamage = weapon.PhysicalMin and (weapon.PhysicalMin .. "-" .. weapon.PhysicalMax) or nil,
+					critChance = weapon.CritChanceBase, attacksPerSecond = weapon.AttackRateBase, range = weapon.Range,
+				}
+			end
+			if base.spirit then
+				entry.spirit = base.spirit
+			end
+			found[#found + 1] = entry
+		end
+	end
+	-- Highest level first: the best base a character can use is usually the one wanted
+	table.sort(found, function(a, b)
+		if a.level ~= b.level then
+			return a.level > b.level
+		end
+		return a.name < b.name
+	end)
+	local total = #found
+	local offset = math.max(0, tonumber(options.offset) or 0)
+	local limit = math.max(1, math.min(tonumber(options.limit) or 25, 200))
+	local page = { }
+	for index = offset + 1, math.min(total, offset + limit) do
+		page[#page + 1] = found[index]
+	end
+	return page, total
+end
+
+--- The kinds of item base there are, for SearchBases' type filter.
+function Adapter.ListBaseTypes()
+	local seen, list = { }, { }
+	for _, base in pairs(Adapter.GetBuild().data.itemBases) do
+		local kind = base.type .. (base.subType and (" " .. base.subType) or "")
+		if not seen[kind] and not base.hidden then
+			seen[kind] = true
+			list[#list + 1] = kind
+		end
+	end
+	table.sort(list)
+	return list
+end
+
+--- Everything PoB's gem tooltip says about a gem: requirements, costs, and stat lines at a level.
+function Adapter.GetGem(name, level, quality)
+	local build = Adapter.GetBuild()
+	local errMsg, gemData = build.skillsTab:FindSkillGem(tostring(name))
+	if not gemData then
+		error("Unknown gem '" .. tostring(name) .. "'" .. (errMsg and (": " .. Adapter.Plain(errMsg)) or "") .. ". Use search_gems to find it", 0)
+	end
+	local effect = gemData.grantedEffect
+	local gemInstance = {
+		nameSpec = gemData.name, gemId = gemData.id, gemData = gemData, skillId = gemData.grantedEffectId,
+		level = tonumber(level) or build.skillsTab:ProcessGemLevel(gemData) or 1,
+		quality = tonumber(quality) or 0, enabled = true, enableGlobal1 = true, enableGlobal2 = true, count = 1,
+	}
+	local out = {
+		name = gemData.name, type = gemData.gemType, tags = gemData.tagString, support = effect.support and true or false,
+		lineage = effect.isLineage or nil, tier = gemData.Tier, level = gemInstance.level, maxLevel = gemData.naturalMaxLevel,
+		weapon = gemData.weaponRequirements,
+		requirementWeights = { str = gemData.reqStr, dex = gemData.reqDex, int = gemData.reqInt },
+	}
+	local tooltip = new("Tooltip"):Tooltip()
+	local ok, err = pcall(LoadModule("Classes/GemTooltip").AddGemTooltip, tooltip, build, gemInstance, { })
+	local lines = { }
+	if ok then
+		for _, line in ipairs(tooltip.lines) do
+			if line.text then
+				local text = Adapter.Plain(line.text):gsub("^%s+", ""):gsub("%s+$", "")
+				if text ~= "" then
+					lines[#lines + 1] = text
+				end
+			end
+		end
+	else
+		out.tooltipError = tostring(err)
+	end
+	out.text = lines
+	return out
+end
+
+--- Passive points used and what a character of this level has, assuming every quest point.
+function Adapter.GetPointBudget()
+	local build = Adapter.GetBuild()
+	local used, ascendancyUsed, _, _, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
+	local output = build.calcsTab and build.calcsTab.mainOutput or { }
+	local maxAtHundred = 99 + (build.maxWeaponSets or 0) + (tonumber(output.ExtraPoints) or 0)
+	local normalUsed = used - math.min(weaponSet1 or 0, weaponSet2 or 0)
+	local available = math.max(0, maxAtHundred - (100 - build.characterLevel))
+	return {
+		level = build.characterLevel,
+		passivePointsUsed = normalUsed,
+		passivePointsAvailable = available,
+		passivePointsLeft = available - normalUsed,
+		ascendancyPointsUsed = ascendancyUsed,
+		weaponSet1PointsUsed = weaponSet1,
+		weaponSet2PointsUsed = weaponSet2,
+	}
 end
 
 return Adapter
