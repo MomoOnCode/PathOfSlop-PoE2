@@ -9,6 +9,7 @@
 --
 local api = ...
 local register, adapter, schema, change = api.register, api.adapter, api.schema, api.change
+local defer = api.defer
 
 local RESPEC_PREFIX = "Respec stage: "
 local LEVEL_PREFIX = "Stage level: "
@@ -143,6 +144,10 @@ register({
 			end
 			applyStage(args)
 			adapter.RecordStageLevel(name, args.level, true)
+			if campaign then
+				-- The full reward lists are long; set_campaign_progress shows them when wanted
+				campaign.collected, campaign.notYet = #campaign.collected, #campaign.notYet
+			end
 			return { active = name, copiedFrom = source, level = adapter.GetStageLevel(name), campaign = campaign, assumptions = adapter.GetStageAssumptions(), points = adapter.GetPointBudget(), loadouts = listLoadouts() }
 		end)
 	end,
@@ -276,6 +281,51 @@ register({
 			local result = adapter.SetCampaignProgress(args.level)
 			result.assumptions = adapter.GetStageAssumptions()
 			return result
+		end)
+	end,
+})
+
+register({
+	name = "compare_loadouts",
+	description = "Compare two loadouts of the open build: each one's stats at its own remembered level, side by side, with the difference (b minus a). Use it to show what a stage adds over the one before. The window flips through both loadouts and returns to the one that was active.",
+	inputSchema = schema.input({
+		a = schema.string("First loadout, usually the earlier stage."),
+		b = schema.string("Second loadout."),
+	}, { "a", "b" }),
+	handler = function(args)
+		local original, originalLevel = adapter.GetActiveLoadoutName(), adapter.GetPointBudget().level
+		local function switch(name)
+			adapter.SetActiveLoadout(name)
+			local level = adapter.GetStageLevel(name)
+			if level then
+				adapter.SetLevel(level)
+			end
+			return level
+		end
+		local levelA = switch(args.a)
+		return defer(2, function()
+			adapter.EnsureCalculated()
+			local statsA = adapter.SnapshotStats()
+			local levelB = switch(args.b)
+			return defer(2, function()
+				adapter.EnsureCalculated()
+				local statsB = adapter.SnapshotStats()
+				adapter.SetActiveLoadout(original)
+				adapter.SetLevel(originalLevel)
+				local names, rows = { }, { }
+				for name in pairs(statsA) do names[name] = true end
+				for name in pairs(statsB) do names[name] = true end
+				for name in pairs(names) do
+					local was, is = tonumber(statsA[name]) or 0, tonumber(statsB[name]) or 0
+					if was ~= is then
+						rows[#rows + 1] = { stat = name, a = math.floor(was * 100 + 0.5) / 100, b = math.floor(is * 100 + 0.5) / 100, difference = math.floor((is - was) * 100 + 0.5) / 100 }
+					end
+				end
+				table.sort(rows, function(x, y) return x.stat < y.stat end)
+				return defer(2, function()
+					return { a = args.a, levelA = levelA, b = args.b, levelB = levelB, differences = rows, active = adapter.GetActiveLoadoutName() }
+				end)
+			end)
 		end)
 	end,
 })

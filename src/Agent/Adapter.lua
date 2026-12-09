@@ -1008,12 +1008,44 @@ function Adapter.ListSkillGroups(build)
 	return groups
 end
 
+--- A skill group by number, or by its label or the name of a skill in it. Numbers shift when an
+--- item that grants a skill is equipped or removed; names do not.
 local function getGroup(build, index)
-	local group = build.skillsTab.socketGroupList[tonumber(index) or 0]
-	if not group then
-		error("No skill group " .. tostring(index) .. ". There are " .. #build.skillsTab.socketGroupList, 0)
+	local list = build.skillsTab.socketGroupList
+	local group = list[tonumber(index) or 0]
+	if group then
+		return group
 	end
-	return group
+	if type(index) == "string" and not tonumber(index) then
+		local wanted = index:lower()
+		local exact, partial = { }, { }
+		for _, candidate in ipairs(list) do
+			local names = { Adapter.Plain(candidate.label or ""):lower(), Adapter.Plain(candidate.displayLabel or ""):lower() }
+			for _, gemInstance in ipairs(candidate.gemList or { }) do
+				names[#names + 1] = tostring(gemInstance.nameSpec or ""):lower()
+			end
+			local isExact, isPartial = false, false
+			for position, name in ipairs(names) do
+				if name == wanted then
+					isExact = true
+				elseif position <= 2 and name ~= "" and name:find(wanted, 1, true) then
+					isPartial = true
+				end
+			end
+			if isExact then
+				exact[#exact + 1] = candidate
+			elseif isPartial then
+				partial[#partial + 1] = candidate
+			end
+		end
+		local found = #exact > 0 and exact or partial
+		if #found == 1 then
+			return found[1]
+		elseif #found > 1 then
+			error("'" .. index .. "' matches " .. #found .. " skill groups. Use the group number from list_skills", 0)
+		end
+	end
+	error("No skill group " .. tostring(index) .. ". There are " .. #list .. "; list_skills shows their numbers and labels", 0)
 end
 
 local function groupIndex(build, group)
@@ -1684,15 +1716,25 @@ function Adapter.CompareStats(index)
 	local entry = getComparison(index)
 	local order, rows = { }, { }
 	for _, stat in ipairs(Adapter.GetSidebarStats("player")) do
-		rows[stat.stat] = { stat = stat.stat, label = stat.label, open = stat.value, compared = 0 }
+		rows[stat.stat] = { stat = stat.stat, label = stat.label, open = stat.value }
 		order[#order + 1] = stat.stat
 	end
 	for _, stat in ipairs(Adapter.GetSidebarStats("player", entry)) do
 		if not rows[stat.stat] then
-			rows[stat.stat] = { stat = stat.stat, label = stat.label, open = 0 }
+			rows[stat.stat] = { stat = stat.stat, label = stat.label }
 			order[#order + 1] = stat.stat
 		end
 		rows[stat.stat].compared = stat.value
+	end
+	-- A stat one sidebar hides is read from that build's full output, not taken as 0
+	local openOutput, comparedOutput = getActor(Adapter.GetBuild(), "player").output, getActor(entry, "player").output
+	for _, row in pairs(rows) do
+		if row.open == nil then
+			row.open = type(openOutput[row.stat]) == "number" and openOutput[row.stat] or 0
+		end
+		if row.compared == nil then
+			row.compared = type(comparedOutput[row.stat]) == "number" and comparedOutput[row.stat] or 0
+		end
 	end
 	local list = { }
 	for _, name in ipairs(order) do
@@ -2296,7 +2338,7 @@ function Adapter.RankNodes(options)
 		if options.allocated then
 			gain = -gain
 		end
-		if options.allocated or gain > 0 then
+		if options.allocated or (options.lowerIsBetter and gain < 0) or (not options.lowerIsBetter and gain > 0) then
 			local entry = describeNode(node, true)
 			entry.allocated, entry.pointsToReach, entry.reachable = nil, nil, nil
 			entry.points = points
@@ -2323,9 +2365,10 @@ function Adapter.RankNodes(options)
 				entry.stats = nil
 			end
 			if points > 1 and not options.allocated then
+				-- The path runs from the target back to the tree; list the nodes before the target, nearest the tree first
 				local via = { }
-				for index = 1, points - 1 do
-					via[index] = group[index].dn
+				for index = points, 2, -1 do
+					via[#via + 1] = group[index].dn
 				end
 				entry.via = via
 			end
@@ -2333,7 +2376,7 @@ function Adapter.RankNodes(options)
 		end
 	end
 	table.sort(ranked, function(a, b)
-		if options.allocated then
+		if options.allocated or options.lowerIsBetter then
 			return a.gainPerPoint < b.gainPerPoint
 		end
 		return a.gainPerPoint > b.gainPerPoint
@@ -2561,6 +2604,8 @@ function Adapter.CheckBuild()
 	-- Reservations and costs
 	local spirit = { total = number("Spirit"), reserved = number("SpiritReserved"), unreserved = number("SpiritUnreserved") }
 	if spirit.unreserved < 0 then
+		-- PoB caps the reserved figure at the total; show what the skills really ask for
+		spirit.reserved = spirit.total - spirit.unreserved
 		problem("Spirit is over-reserved by %d", -spirit.unreserved)
 	end
 	if number("ManaUnreserved") < 0 then
@@ -2665,6 +2710,21 @@ function Adapter.CheckBuild()
 			fullDps[#fullDps + 1] = { group = index, label = Adapter.Plain(group.displayLabel or group.label or ""), count = group.groupCount or 1 }
 		end
 	end
+	-- Curses and marks apply to the enemy for as long as their group is enabled, with no box to tick
+	local alwaysApplied = { }
+	for index, group in ipairs(build.skillsTab.socketGroupList) do
+		if group.enabled then
+			for _, gemInstance in ipairs(group.gemList) do
+				local tags = gemInstance.enabled and gemInstance.gemData and gemInstance.gemData.tags
+				if tags and (tags.curse or tags.mark) and not (gemInstance.gemData.grantedEffect and gemInstance.gemData.grantedEffect.support) then
+					alwaysApplied[#alwaysApplied + 1] = { group = index, skill = tostring(gemInstance.nameSpec), kind = tags.mark and "mark" or "curse" }
+				end
+			end
+		end
+	end
+	if #alwaysApplied > 0 then
+		note("%d curse or mark skill(s) are counted as always on the enemy. Disable the group to see the numbers without it, and say which you used", #alwaysApplied)
+	end
 	if #fullDps == 0 then
 		note("No skill group is included in Full DPS, so Full DPS reads 0. Include the main damage skill with set_skill_group include_in_full_dps")
 	end
@@ -2679,6 +2739,7 @@ function Adapter.CheckBuild()
 		enemy = configValue(configTab, "enemyIsBoss"),
 		resistancePenalty = configValue(configTab, "resistancePenalty"),
 		enemyDistance = configValue(configTab, "enemyDistance"),
+		alwaysApplied = alwaysApplied,
 		conditionsSet = conditions,
 		fullDpsGroups = fullDps,
 		customModifiers = { },
@@ -2729,6 +2790,8 @@ function Adapter.CheckBuild()
 			},
 			lifeRegenPerSecond = number("LifeRegenRecovery"),
 			energyShieldRegenPerSecond = number("EnergyShieldRegenRecovery"),
+			energyShieldRechargePerSecond = number("EnergyShieldRecharge"),
+			energyShieldRechargeDelay = number("EnergyShieldRechargeDelay"),
 			stunThreshold = number("StunThreshold"),
 			ailmentThreshold = number("AilmentThreshold"),
 		},
@@ -4018,24 +4081,9 @@ end
 
 -- Staged allocation -------------------------------------------------------------------------
 
---- Allocates a node by the route a named loadout's tree takes to it, giving each node the kind
---- (ordinary or weapon set) it has there, so the result stays inside that later tree.
-function Adapter.AllocateWithinLoadout(idOrName, loadoutName, options)
-	local build = Adapter.GetBuild()
-	local spec = build.spec
-	options = options or { }
-	local target = Adapter.FindNode(idOrName)
-	local laterSpec = build.treeTab.specList[findSet(build, "tree", loadoutName)]
-	if laterSpec == spec then
-		error("within_loadout must name a different loadout from the active one", 0)
-	end
-	local later = laterSpec.allocNodes
-	if target.alloc then
-		error(target.dn .. " is already allocated", 0)
-	elseif not later[target.id] then
-		error(target.dn .. " is not in the tree of '" .. tostring(loadoutName) .. "'", 0)
-	end
-	-- Breadth-first from the target, through nodes the later tree has, to the current tree
+--- The nodes to allocate, nearest the current tree first, to reach target through nodes the
+--- later tree has. Nil if there is no such route.
+local function routeWithin(later, target)
 	local cameFrom, queue, head, root = { [target.id] = false }, { target }, 1, nil
 	while queue[head] and not root do
 		local node = queue[head]
@@ -4052,41 +4100,165 @@ function Adapter.AllocateWithinLoadout(idOrName, loadoutName, options)
 		end
 	end
 	if not root then
-		error(target.dn .. " cannot be reached from the current tree through nodes that '" .. tostring(loadoutName) .. "' has", 0)
+		return nil
 	end
-	if options.attribute then
-		local index = ATTRIBUTES[tostring(options.attribute):lower()]
-		if not index then
-			error("attribute must be Strength, Dexterity or Intelligence", 0)
-		end
-		spec.attributeIndex = index
-	end
-	local added = { }
-	local previousMode = spec.allocMode
+	local route = { }
 	local step = cameFrom[root.id]
 	while step do
-		local laterNode = later[step.id]
-		spec.allocMode = laterNode.allocMode or 0
-		local node = spec.nodes[step.id]
-		if node.isAttribute then
-			spec:SwitchAttributeNode(node.id, spec.attributeIndex or 1)
-			node = spec.nodes[step.id]
+		route[#route + 1] = step.id
+		step = cameFrom[step.id]
+	end
+	return route
+end
+
+--- Which attribute an attribute node gives in a tree, as an index, or nil.
+local function attributeChoice(spec, id)
+	local node = spec.allocNodes[id]
+	if node and spec.tree.nodes[id] and spec.tree.nodes[id].isAttribute then
+		local text = (node.dn .. " " .. table.concat(node.sd or { }, " ")):lower()
+		for index, name in ipairs(ATTRIBUTE_NAMES) do
+			if text:find(name:lower(), 1, true) then
+				return index
+			end
+		end
+	end
+	return nil
+end
+
+--- Allocates a route's nodes as the later tree has them: same kind of point, same attribute.
+local function allocateRoute(spec, laterSpec, route, attributeIndex)
+	local added = { }
+	local previousMode, previousAttribute = spec.allocMode, spec.attributeIndex
+	for _, id in ipairs(route) do
+		spec.allocMode = laterSpec.allocNodes[id].allocMode or 0
+		local node = spec.nodes[id]
+		if node.isAttribute or (spec.tree.nodes[id] and spec.tree.nodes[id].isAttribute) then
+			spec.attributeIndex = attributeIndex or attributeChoice(laterSpec, id) or previousAttribute or 1
+			spec:SwitchAttributeNode(id, spec.attributeIndex)
+			node = spec.nodes[id]
 		end
 		if not node.path then
-			spec.allocMode = previousMode
+			spec.allocMode, spec.attributeIndex = previousMode, previousAttribute
 			error("Stopped at " .. node.dn .. ": it cannot be allocated from here", 0)
 		end
 		spec:AllocNode(node)
 		spec:BuildAllDependsAndPaths()
-		local entry = describeNode(spec.nodes[step.id], false)
+		local entry = describeNode(spec.nodes[id], false)
 		entry.pointsToReach, entry.reachable = nil, nil
 		added[#added + 1] = entry
-		step = cameFrom[step.id]
 	end
-	spec.allocMode = previousMode
+	spec.allocMode, spec.attributeIndex = previousMode, previousAttribute
+	return added
+end
+
+local function laterTree(build, loadoutName)
+	local laterSpec = build.treeTab.specList[findSet(build, "tree", loadoutName)]
+	if laterSpec == build.spec then
+		error("The loadout to follow must be a different one from the active loadout", 0)
+	end
+	return laterSpec
+end
+
+--- Allocates a node by the route a named loadout's tree takes to it, giving each node the kind
+--- of point and the attribute it has there, so the result stays inside that later tree.
+function Adapter.AllocateWithinLoadout(idOrName, loadoutName, options)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	options = options or { }
+	local target = Adapter.FindNode(idOrName)
+	local laterSpec = laterTree(build, loadoutName)
+	if target.alloc then
+		error(target.dn .. " is already allocated", 0)
+	elseif not laterSpec.allocNodes[target.id] then
+		error(target.dn .. " is not in the tree of '" .. tostring(loadoutName) .. "'", 0)
+	end
+	local route = routeWithin(laterSpec.allocNodes, target)
+	if not route then
+		error(target.dn .. " cannot be reached from the current tree through nodes that '" .. tostring(loadoutName) .. "' has", 0)
+	end
+	local attributeIndex
+	if options.attribute then
+		attributeIndex = ATTRIBUTES[tostring(options.attribute):lower()]
+		if not attributeIndex then
+			error("attribute must be Strength, Dexterity or Intelligence", 0)
+		end
+	end
+	local added = allocateRoute(spec, laterSpec, route, attributeIndex)
 	spec:AddUndoState()
 	build.buildFlag = true
 	return added
+end
+
+--- Fills the active tree from a later loadout's tree: first the nodes named, in order, each by
+--- the later tree's route, then the later tree's remaining nodes nearest first, until the
+--- passive points run out. Ascendancy nodes are only taken when named.
+function Adapter.CopyTreeFromLoadout(loadoutName, options)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	options = options or { }
+	local laterSpec = laterTree(build, loadoutName)
+	local later = laterSpec.allocNodes
+	local budget = tonumber(options.points) or Adapter.GetPointBudget().passivePointsLeft
+	local taken, skipped, count = { }, { }, 0
+	local function cost(route)
+		local points = 0
+		for _, id in ipairs(route) do
+			if not spec.nodes[id].ascendancyName then
+				points = points + 1
+			end
+		end
+		return points
+	end
+	local function take(route)
+		for _, entry in ipairs(allocateRoute(spec, laterSpec, route)) do
+			taken[#taken + 1] = entry.name
+		end
+		count = count + cost(route)
+	end
+	for _, wanted in ipairs(options.first or { }) do
+		local ok, target = pcall(Adapter.FindNode, wanted)
+		if not ok then
+			skipped[#skipped + 1] = { node = tostring(wanted), reason = tostring(target) }
+		elseif target.alloc then
+			skipped[#skipped + 1] = { node = target.dn, reason = "already allocated" }
+		elseif not later[target.id] then
+			skipped[#skipped + 1] = { node = target.dn, reason = "not in the tree of " .. tostring(loadoutName) }
+		else
+			local route = routeWithin(later, target)
+			if not route then
+				skipped[#skipped + 1] = { node = target.dn, reason = "no route through the later tree from here" }
+			elseif count + cost(route) > budget then
+				skipped[#skipped + 1] = { node = target.dn, reason = "needs " .. cost(route) .. " points, " .. (budget - count) .. " left" }
+			else
+				take(route)
+			end
+		end
+	end
+	if options.fill ~= false then
+		local progressed = true
+		while count < budget and progressed do
+			progressed = false
+			local nextId
+			for id, node in pairs(later) do
+				local mine = spec.nodes[id]
+				if mine and not mine.alloc and not mine.ascendancyName and not HIDDEN_NODE_TYPES[mine.type] and (not nextId or id < nextId) then
+					for _, other in ipairs(mine.linked) do
+						if other.alloc and later[other.id] then
+							nextId = id
+							break
+						end
+					end
+				end
+			end
+			if nextId then
+				take({ nextId })
+				progressed = true
+			end
+		end
+	end
+	spec:AddUndoState()
+	build.buildFlag = true
+	return { followed = loadoutName, pointsSpent = count, nodesAllocated = #taken, allocated = taken, skipped = #skipped > 0 and skipped or nil }
 end
 
 --- Nodes both trees have but as different kinds of point (ordinary in one, weapon set in the
@@ -4101,6 +4273,10 @@ function Adapter.CompareLoadoutNodeKinds(parentName, childName)
 		local other = childSpec.allocNodes[id]
 		if other and (node.allocMode or 0) ~= (other.allocMode or 0) then
 			changed[#changed + 1] = { id = id, name = node.dn, was = names[node.allocMode or 0], becomes = names[other.allocMode or 0] }
+		end
+		local wasAttribute, becomesAttribute = attributeChoice(parentSpec, id), other and attributeChoice(childSpec, id)
+		if wasAttribute and becomesAttribute and wasAttribute ~= becomesAttribute then
+			changed[#changed + 1] = { id = id, name = "Attribute node", was = ATTRIBUTE_NAMES[wasAttribute], becomes = ATTRIBUTE_NAMES[becomesAttribute] }
 		end
 	end
 	table.sort(changed, function(a, b)
@@ -4120,7 +4296,7 @@ function Adapter.GetStageAssumptions()
 			out.resistancePenalty = option.value
 		end
 	end
-	out.note = "Copied loadouts keep the enemy and resistance penalty of the loadout they came from, and a new build starts on the hardest of both. Set them for this stage with set_config_option enemyIsBoss and resistancePenalty."
+	out.note = "These are what this stage's numbers are measured against. A copied loadout starts with its source's, and a new build with the hardest of both."
 	return out
 end
 

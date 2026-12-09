@@ -11,10 +11,20 @@ register({
 	inputSchema = schema.input({
 		filter = schema.string("Text to look for in option names, labels and section names, e.g. 'enemy', 'boss', 'power charge'."),
 		all = schema.boolean("List every option, including ones that do not apply to this build."),
+		in_force = schema.boolean("Only options that are switched on or have a value, for a short list of what the numbers currently assume."),
 	}),
 	readOnly = true,
 	handler = function(args)
 		local options = adapter.ListConfigOptions(type(args.filter) == "string" and args.filter ~= "" and args.filter or nil, args.all)
+		if args.in_force then
+			local kept = { }
+			for _, option in ipairs(options) do
+				if option.applies and option.value ~= nil and option.value ~= false and option.section ~= "Quest Rewards" then
+					kept[#kept + 1] = option
+				end
+			end
+			options = kept
+		end
 		return { count = #options, options = options }
 	end,
 })

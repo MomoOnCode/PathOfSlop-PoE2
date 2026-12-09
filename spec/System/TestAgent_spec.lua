@@ -279,7 +279,7 @@ describe("TestAgent", function()
 		call("set_level", { level = 90 })
 		local created = call("create_loadout", { name = "Act 1", level = 12 })
 		assert.are.equals(12, created.level)
-		assert.is_true(#created.campaign.notYet > 0)
+		assert.is_true(created.campaign.notYet > 0)
 		assert.is_true(created.points.passivePointsAvailable < 12 + 24)
 		assert.are.equals(90, call("set_active_loadout", { name = "Default" }).level)
 		assert.are.equals(12, call("set_active_loadout", { name = "Act 1" }).level)
@@ -334,6 +334,33 @@ describe("TestAgent", function()
 		callExpectingError("list_runes", { item = item.id, socket = 1 })
 		callExpectingError("set_runes", { item = runed.id, sockets = 99 })
 		assert.is_table(call("check_build").mana)
+	end)
+
+	it("copies a tree from a later stage and compares stages", function()
+		call("new_build", { force = true })
+		call("set_class", { class = "Monk" })
+		call("set_level", { level = 40 })
+		local targets = { }
+		for _, node in ipairs(call("search_nodes", { query = "", type = "notable", limit = 40 }).nodes) do
+			if node.reachable and (node.pointsToReach or 0) >= 2 and (node.pointsToReach or 0) <= 6 and #targets < 3 then
+				targets[#targets + 1] = tostring(node.id)
+			end
+		end
+		local batch = call("allocate_nodes", { nodes = targets })
+		assert.is_true(#batch.done >= 1)
+		local laterUsed = batch.passivePointsUsed
+		call("create_loadout", { name = "Early", level = 5, position = 1 })
+		call("reset_tree", { confirm = true })
+		local copied = call("copy_tree_from_loadout", { loadout = "Default", first = { targets[1] } })
+		assert.is_true(copied.pointsSpent <= copied.points.passivePointsAvailable)
+		assert.is_true(copied.points.passivePointsUsed <= laterUsed)
+		assert.is_true(call("check_progression").ok)
+		local compared = call("compare_loadouts", { a = "Early", b = "Default" })
+		assert.are.equals("Early", compared.active)
+		assert.is_table(compared.differences)
+		assert.is_table(call("list_config_options", { in_force = true }).options)
+		call("add_skill_group", { gems = { { name = "Falling Thunder", level = 5 } } })
+		assert.is_table(call("get_skill_options", { group = "Falling Thunder" }).activeSkills)
 	end)
 
 	it("compares the open build with another build", function()

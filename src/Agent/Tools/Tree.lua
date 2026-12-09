@@ -43,7 +43,7 @@ register({
 		attribute = attributeParam,
 		attributes = schema.list("Choice for each attribute node on the path, nearest to the current tree first, when they should differ. The last one repeats for any further nodes.", { type = "string", enum = { "Strength", "Dexterity", "Intelligence" } }),
 		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
-		within_loadout = schema.string("Name of a later stage's loadout. The node is then reached by the route that loadout's tree takes, and each node gets the kind (ordinary or weapon set) it has there, so nothing has to be refunded later. Without it the shortest route is used, which may leave the later tree."),
+		within_loadout = schema.string("Name of a later stage's loadout. The node is then reached by the route that loadout's tree takes, and each node gets the kind (ordinary or weapon set) and the attribute choice it has there, so nothing has to be refunded later. Without it the shortest route is used, which may leave the later tree."),
 	}, { "node" }),
 	handler = function(args)
 		return change(function()
@@ -107,7 +107,7 @@ register({
 
 register({
 	name = "reset_tree",
-	description = "Deallocate every passive node in the active tree. Needs confirm=true.",
+	description = "Deallocate every node in the active tree, ascendancy nodes included. Needs confirm=true.",
 	inputSchema = schema.input({ confirm = schema.boolean("Must be true.") }, { "confirm" }),
 	handler = function(args)
 		if args.confirm ~= true then
@@ -116,6 +116,60 @@ register({
 		return change(function()
 			adapter.ResetTree()
 			return adapter.GetPointCounts()
+		end)
+	end,
+})
+
+register({
+	name = "allocate_nodes",
+	description = "Allocate several passive nodes in one call, in the order given, each with its path. Stops at the first one that fails and reports what was done. Takes the same options as allocate_node.",
+	inputSchema = schema.input({
+		nodes = schema.list("Node names or ids, in the order to allocate them.", { type = "string" }),
+		attribute = attributeParam,
+		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
+		within_loadout = schema.string("Name of a later stage's loadout whose routes, point kinds and attribute choices to follow."),
+	}, { "nodes" }),
+	handler = function(args)
+		return change(function()
+			local done, failed = { }, nil
+			for _, wanted in ipairs(args.nodes or { }) do
+				local ok, added
+				if args.within_loadout then
+					ok, added = pcall(adapter.AllocateWithinLoadout, wanted, args.within_loadout, { attribute = args.attribute })
+				else
+					ok, added = pcall(adapter.AllocateNode, wanted, { attribute = args.attribute, weaponSet = args.weapon_set })
+				end
+				if not ok then
+					failed = { node = tostring(wanted), error = tostring(added) }
+					break
+				end
+				done[#done + 1] = { node = tostring(wanted), pointsSpent = #added }
+			end
+			local result = adapter.GetPointBudget()
+			result.done = done
+			result.stoppedAt = failed
+			if result.passivePointsLeft < 0 then
+				result.overspent = "This spends " .. (-result.passivePointsLeft) .. " more passive point(s) than a level " .. result.level .. " character has."
+			end
+			return result
+		end)
+	end,
+})
+
+register({
+	name = "copy_tree_from_loadout",
+	description = "Fill the active loadout's tree from a later stage's tree, so the earlier stage is a part of the later one and nothing is refunded on the way. Nodes named in first are taken first, in order, each by the later tree's route; then, unless fill=false, the later tree's remaining nodes are added nearest first until the passive points for the current level run out. Point kinds and attribute choices are copied from the later tree. Ascendancy nodes are only taken when named in first. Set the level before calling. The fill order is by nearness, not by value: name the nodes that matter most at this stage in first.",
+	inputSchema = schema.input({
+		loadout = schema.string("The later stage's loadout to copy from."),
+		first = schema.list("Node names or ids to take first, most important first.", { type = "string" }),
+		points = schema.integer("Passive points to spend. Default is the points left at the current level."),
+		fill = schema.boolean("After the named nodes, keep adding the later tree's nearest nodes until the points run out. Default true."),
+	}, { "loadout" }),
+	handler = function(args)
+		return change(function()
+			local result = adapter.CopyTreeFromLoadout(args.loadout, { first = args.first, points = args.points, fill = args.fill })
+			result.points = adapter.GetPointBudget()
+			return result
 		end)
 	end,
 })

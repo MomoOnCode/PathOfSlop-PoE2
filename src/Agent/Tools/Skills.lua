@@ -5,7 +5,7 @@
 local api = ...
 local register, adapter, schema, change, object = api.register, api.adapter, api.schema, api.change, api.object
 
-local groupParam = schema.integer("Skill group number, from list_skills.")
+local groupParam = { type = { "integer", "string" }, description = "Skill group: its number from list_skills, or its label or the name of a skill in it. Numbers shift when an item that grants a skill is equipped or removed, so prefer the name after item changes." }
 
 local gemSchema = object({
 	type = "object",
