@@ -20,12 +20,17 @@ local function afterOpening(extra)
 		if not adapter.HasBuild() then
 			error("Path of Building did not open the build. Check the window for an error message", 0)
 		end
-		adapter.EnsureCalculated()
-		local summary = adapter.GetBuildSummary()
-		for key, value in pairs(extra or { }) do
-			summary[key] = value
-		end
-		return summary
+		-- A build's first calculation after loading can differ from every later one (seen with an
+		-- imported level 97 build), so calculate once more before reporting numbers
+		adapter.RequestRecalculation()
+		return defer(2, function()
+			adapter.EnsureCalculated()
+			local summary = adapter.GetBuildSummary()
+			for key, value in pairs(extra or { }) do
+				summary[key] = value
+			end
+			return summary
+		end)
 	end)
 end
 

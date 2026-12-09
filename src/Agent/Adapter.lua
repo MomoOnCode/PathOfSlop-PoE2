@@ -1502,123 +1502,6 @@ function Adapter.SetNotes(text)
 	build.notesTab.modFlag = true
 end
 
--- Loadouts -------------------------------------------------------------------------------
-
-local function loadoutName(spec)
-	return spec.title or "Default"
-end
-
---- Loadouts as PoB lists them: sets of tree, items, skills and config that share a name.
-function Adapter.ListLoadouts()
-	local build = Adapter.GetBuild()
-	local activeSpec = build.treeTab.specList[build.treeTab.activeSpec]
-	local loadouts = { }
-	for index, spec in ipairs(build.treeTab.specList) do
-		local used, ascendancyUsed = spec:CountAllocNodes()
-		loadouts[index] = {
-			name = loadoutName(spec),
-			active = spec == activeSpec,
-			className = spec.curClassName,
-			ascendancyName = spec.curAscendClassName,
-			passivePointsUsed = used,
-			ascendancyPointsUsed = ascendancyUsed,
-		}
-	end
-	return loadouts
-end
-
-local function findLoadout(build, name)
-	local names = { }
-	for index, spec in ipairs(build.treeTab.specList) do
-		if loadoutName(spec) == name then
-			return build:GetLoadoutByName(name), spec, index
-		end
-		names[#names + 1] = loadoutName(spec)
-	end
-	error("No loadout named '" .. tostring(name) .. "'. Loadouts: " .. table.concat(names, ", "), 0)
-end
-
-local function checkNewLoadoutName(build, name)
-	name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
-	if name == "" then
-		error("The loadout needs a name", 0)
-	end
-	for _, spec in ipairs(build.treeTab.specList) do
-		if loadoutName(spec) == name then
-			error("A loadout named '" .. name .. "' already exists", 0)
-		end
-	end
-	return name
-end
-
-function Adapter.GetActiveLoadoutName()
-	local build = Adapter.GetBuild()
-	local spec = build.treeTab.specList[build.treeTab.activeSpec]
-	return spec and loadoutName(spec) or nil
-end
-
---- Creates a loadout and makes it active. copyFrom names the loadout to copy; nil makes an empty one.
-function Adapter.CreateLoadout(name, copyFrom)
-	local build = Adapter.GetBuild()
-	name = checkNewLoadoutName(build, name)
-	if copyFrom then
-		findLoadout(build, copyFrom)
-		build:CopyLoadout(copyFrom, name)
-	else
-		build:NewLoadout(name)
-	end
-	build:SyncLoadouts()
-	build.buildFlag = true
-end
-
-function Adapter.SetActiveLoadout(name)
-	local build = Adapter.GetBuild()
-	local loadout = findLoadout(build, name)
-	build:SetActiveLoadout(loadout)
-	build.buildFlag = true
-end
-
-function Adapter.RenameLoadout(name, newName)
-	local build = Adapter.GetBuild()
-	findLoadout(build, name)
-	newName = checkNewLoadoutName(build, newName)
-	build:RenameLoadout(name, newName)
-	build:SyncLoadouts()
-	return newName
-end
-
---- Deletes a loadout and returns the name of the one that becomes active.
-function Adapter.DeleteLoadout(name)
-	local build = Adapter.GetBuild()
-	local _, _, index = findLoadout(build, name)
-	if #build.treeTab.specList <= 1 then
-		error("A build must keep at least one loadout", 0)
-	end
-	local nextName = loadoutName(build.treeTab.specList[index == 1 and 2 or index - 1])
-	build:DeleteLoadout(name, nextName)
-	build:SyncLoadouts()
-	build.buildFlag = true
-	return nextName
-end
-
---- Nodes allocated in the parent loadout's tree but not in the child's: what a player would have to refund.
-function Adapter.CompareLoadoutTrees(parentName, childName)
-	local build = Adapter.GetBuild()
-	local _, parentSpec = findLoadout(build, parentName)
-	local _, childSpec = findLoadout(build, childName)
-	local childNodes = allocatedNodes(childSpec)
-	local missing = { }
-	for id, node in pairs(allocatedNodes(parentSpec)) do
-		if not childNodes[id] then
-			missing[#missing + 1] = { id = id, name = node.dn, type = node.type }
-		end
-	end
-	table.sort(missing, function(a, b)
-		return a.id < b.id
-	end)
-	return missing
-end
-
 -- Comparison builds -----------------------------------------------------------------------
 -- PoB's Compare tab holds other builds next to the open one, each fully calculated.
 
@@ -1949,6 +1832,146 @@ function Adapter.DeleteSet(kind, name)
 	build:SyncLoadouts()
 	build.modFlag = true
 	build.buildFlag = true
+end
+
+-- Loadouts -------------------------------------------------------------------------------
+-- A loadout is a tree plus the item, skill and config sets that share its name. These are built
+-- on the set functions above rather than PoB's own loadout functions, which match sets by the
+-- tree's displayed name and so stop working when a tree is from an older game version.
+
+local OTHER_KINDS = { "items", "skills", "config" }
+
+local function hasSet(build, kind, name)
+	for _, candidate in ipairs(setNames(build, kind)) do
+		if candidate == name then
+			return true
+		end
+	end
+	return false
+end
+
+--- Loadouts in order: one per tree, with the sets of the same name that belong to it.
+function Adapter.ListLoadouts()
+	local build = Adapter.GetBuild()
+	local activeSpec = build.treeTab.specList[build.treeTab.activeSpec]
+	local loadouts = { }
+	for index, spec in ipairs(build.treeTab.specList) do
+		local name = spec.title or "Default"
+		local used, ascendancyUsed = spec:CountAllocNodes()
+		loadouts[index] = {
+			name = name,
+			active = spec == activeSpec,
+			className = spec.curClassName,
+			ascendancyName = spec.curAscendClassName,
+			passivePointsUsed = used,
+			ascendancyPointsUsed = ascendancyUsed,
+			hasOwnItemSet = hasSet(build, "items", name),
+			hasOwnSkillSet = hasSet(build, "skills", name),
+			hasOwnConfigSet = hasSet(build, "config", name),
+		}
+	end
+	return loadouts
+end
+
+function Adapter.GetActiveLoadoutName()
+	local build = Adapter.GetBuild()
+	local spec = build.treeTab.specList[build.treeTab.activeSpec]
+	return spec and (spec.title or "Default") or nil
+end
+
+--- Creates a tree, item set, skill set and config set under one name and makes them active.
+--- copyFrom names the loadout to copy; nil makes empty ones.
+function Adapter.CreateLoadout(name, copyFrom)
+	local build = Adapter.GetBuild()
+	name = checkNewSetName(build, "tree", name)
+	for _, kind in ipairs(OTHER_KINDS) do
+		checkNewSetName(build, kind, name)
+	end
+	if copyFrom then
+		findSet(build, "tree", copyFrom)
+	end
+	Adapter.CreateSet("tree", name, copyFrom)
+	for _, kind in ipairs(OTHER_KINDS) do
+		local source
+		if copyFrom then
+			-- A loadout without its own set of this kind is using whichever one is active
+			local names, activeIndex = setNames(build, kind)
+			source = hasSet(build, kind, copyFrom) and copyFrom or names[activeIndex]
+		end
+		Adapter.CreateSet(kind, name, source)
+	end
+end
+
+--- Switches to a loadout: its tree, and each set of the same name that exists.
+function Adapter.SetActiveLoadout(name)
+	local build = Adapter.GetBuild()
+	Adapter.SetActiveSet("tree", name)
+	for _, kind in ipairs(OTHER_KINDS) do
+		if hasSet(build, kind, name) then
+			Adapter.SetActiveSet(kind, name)
+		end
+	end
+end
+
+function Adapter.RenameLoadout(name, newName)
+	local build = Adapter.GetBuild()
+	findSet(build, "tree", name)
+	newName = checkNewSetName(build, "tree", newName)
+	for _, kind in ipairs(OTHER_KINDS) do
+		if hasSet(build, kind, name) then
+			checkNewSetName(build, kind, newName)
+		end
+	end
+	Adapter.RenameSet("tree", name, newName)
+	for _, kind in ipairs(OTHER_KINDS) do
+		if hasSet(build, kind, name) then
+			Adapter.RenameSet(kind, name, newName)
+		end
+	end
+	return newName
+end
+
+--- Deletes a loadout's tree and its sets, and returns the name of the loadout that is active afterwards.
+function Adapter.DeleteLoadout(name)
+	local build = Adapter.GetBuild()
+	local index = findSet(build, "tree", name)
+	local names = setNames(build, "tree")
+	if #names <= 1 then
+		error("A build must keep at least one loadout", 0)
+	end
+	if Adapter.GetActiveLoadoutName() == name then
+		Adapter.SetActiveLoadout(names[index == 1 and 2 or index - 1])
+	end
+	Adapter.DeleteSet("tree", name)
+	for _, kind in ipairs(OTHER_KINDS) do
+		if hasSet(build, kind, name) and #setNames(build, kind) > 1 then
+			Adapter.DeleteSet(kind, name)
+		end
+	end
+	return Adapter.GetActiveLoadoutName()
+end
+
+--- Nodes allocated in the parent loadout's tree but not in the child's: what a player would have to refund.
+function Adapter.CompareLoadoutTrees(parentName, childName)
+	local build = Adapter.GetBuild()
+	local parentSpec = build.treeTab.specList[findSet(build, "tree", parentName)]
+	local childSpec = build.treeTab.specList[findSet(build, "tree", childName)]
+	local childNodes = allocatedNodes(childSpec)
+	local missing = { }
+	for id, node in pairs(allocatedNodes(parentSpec)) do
+		if not childNodes[id] then
+			missing[#missing + 1] = { id = id, name = node.dn, type = node.type }
+		end
+	end
+	table.sort(missing, function(a, b)
+		return a.id < b.id
+	end)
+	return missing
+end
+
+--- Asks PoB to recalculate on its next frame.
+function Adapter.RequestRecalculation()
+	Adapter.GetBuild().buildFlag = true
 end
 
 return Adapter
