@@ -1757,4 +1757,198 @@ function Adapter.ShowComparison(index)
 	Adapter.GetBuild().viewMode = "COMPARE"
 end
 
+-- Individual sets --------------------------------------------------------------------------
+-- A build holds several passive trees, item sets, skill sets and config sets. A loadout is one
+-- of each that share a name; these functions manage each kind on its own.
+
+--- Item, skill and config sets share one shape: sets by id, an order list, and an active id.
+local SET_KINDS = {
+	items = {
+		label = "item set",
+		tab = function(build) return build.itemsTab end,
+		sets = "itemSets", order = "itemSetOrderList", active = "activeItemSetId",
+		new = "NewItemSet", copy = "CopyItemSet", rename = "RenameItemSet", delete = "DeleteItemSet",
+		activate = function(tab, id) tab:SetActiveItemSet(id) end,
+	},
+	skills = {
+		label = "skill set",
+		tab = function(build) return build.skillsTab end,
+		sets = "skillSets", order = "skillSetOrderList", active = "activeSkillSetId",
+		new = "NewSkillSet", copy = "CopySkillSet", rename = "RenameSkillSet", delete = "DeleteSkillSet",
+		activate = function(tab, id) tab:SetActiveSkillSet(id) end,
+	},
+	config = {
+		label = "config set",
+		tab = function(build) return build.configTab end,
+		sets = "configSets", order = "configSetOrderList", active = "activeConfigSetId",
+		new = "NewConfigSet", copy = "CopyConfigSet", rename = "RenameConfigSet", delete = "DeleteConfigSet",
+		activate = function(tab, id) tab:SetActiveConfigSet(id) end,
+	},
+}
+
+local function getSetKind(kind)
+	kind = tostring(kind):lower()
+	if kind ~= "tree" and not SET_KINDS[kind] then
+		error("kind must be tree, items, skills or config", 0)
+	end
+	return kind, SET_KINDS[kind]
+end
+
+--- Names of the sets of one kind, in order, with the active one's position.
+local function setNames(build, kind)
+	local names, activeIndex = { }, nil
+	if kind == "tree" then
+		for index, spec in ipairs(build.treeTab.specList) do
+			names[index] = spec.title or "Default"
+		end
+		activeIndex = build.treeTab.activeSpec
+	else
+		local info = SET_KINDS[kind]
+		local tab = info.tab(build)
+		for index, id in ipairs(tab[info.order]) do
+			names[index] = tab[info.sets][id].title or "Default"
+			if id == tab[info.active] then
+				activeIndex = index
+			end
+		end
+	end
+	return names, activeIndex
+end
+
+local function findSet(build, kind, name)
+	local names = setNames(build, kind)
+	for index, candidate in ipairs(names) do
+		if candidate == name then
+			return index
+		end
+	end
+	local label = kind == "tree" and "tree" or SET_KINDS[kind].label
+	error("No " .. label .. " named '" .. tostring(name) .. "'. Choices: " .. table.concat(names, ", "), 0)
+end
+
+local function checkNewSetName(build, kind, name)
+	name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if name == "" then
+		error("A name is required", 0)
+	end
+	for _, candidate in ipairs(setNames(build, kind)) do
+		if candidate == name then
+			error("'" .. name .. "' already exists", 0)
+		end
+	end
+	return name
+end
+
+--- Every tree, item set, skill set and config set in the build, with the active one of each.
+function Adapter.ListSets()
+	local build = Adapter.GetBuild()
+	local result = { }
+	for _, kind in ipairs({ "tree", "items", "skills", "config" }) do
+		local names, activeIndex = setNames(build, kind)
+		result[kind] = { names = names, active = names[activeIndex] }
+	end
+	return result
+end
+
+--- Creates one tree, item set, skill set or config set and makes it active.
+function Adapter.CreateSet(kind, name, copyFrom)
+	local build = Adapter.GetBuild()
+	local info
+	kind, info = getSetKind(kind)
+	name = checkNewSetName(build, kind, name)
+	if kind == "tree" then
+		local treeTab = build.treeTab
+		if copyFrom then
+			treeTab:CopyTree(findSet(build, kind, copyFrom), name)
+		else
+			local spec = new("PassiveSpec"):PassiveSpec(build, latestTreeVersion)
+			spec.title = name
+			spec:SelectClass(build.spec.curClassId)
+			spec:SelectAscendClass(build.spec.curAscendClassId)
+			table.insert(treeTab.specList, spec)
+		end
+		treeTab.modFlag = true
+		treeTab:SetActiveSpec(#treeTab.specList)
+	else
+		local tab = info.tab(build)
+		local newSet
+		if copyFrom then
+			newSet = tab[info.copy](tab, tab[info.order][findSet(build, kind, copyFrom)], name)
+		else
+			local newId = 1
+			for id in pairs(tab[info.sets]) do
+				newId = math.max(newId, id + 1)
+			end
+			newSet = tab[info.new](tab, newId, name)
+		end
+		info.activate(tab, newSet.id)
+	end
+	build:SyncLoadouts()
+	build.modFlag = true
+	build.buildFlag = true
+end
+
+function Adapter.SetActiveSet(kind, name)
+	local build = Adapter.GetBuild()
+	local info
+	kind, info = getSetKind(kind)
+	local index = findSet(build, kind, name)
+	if kind == "tree" then
+		build.treeTab:SetActiveSpec(index)
+	else
+		local tab = info.tab(build)
+		info.activate(tab, tab[info.order][index])
+	end
+	build.buildFlag = true
+end
+
+function Adapter.RenameSet(kind, name, newName)
+	local build = Adapter.GetBuild()
+	local info
+	kind, info = getSetKind(kind)
+	local index = findSet(build, kind, name)
+	newName = checkNewSetName(build, kind, newName)
+	if kind == "tree" then
+		build.treeTab.specList[index].title = newName
+		build.treeTab.modFlag = true
+	else
+		local tab = info.tab(build)
+		tab[info.rename](tab, tab[info.order][index], newName)
+	end
+	build:SyncLoadouts()
+	return newName
+end
+
+--- Deletes one set. If it was active, the one before it becomes active.
+function Adapter.DeleteSet(kind, name)
+	local build = Adapter.GetBuild()
+	local info
+	kind, info = getSetKind(kind)
+	local index = findSet(build, kind, name)
+	local names, activeIndex = setNames(build, kind)
+	if #names <= 1 then
+		error("A build must keep at least one " .. (kind == "tree" and "tree" or info.label), 0)
+	end
+	if kind == "tree" then
+		local treeTab = build.treeTab
+		local activeSpec = build.spec
+		table.remove(treeTab.specList, index)
+		if index == activeIndex then
+			treeTab:SetActiveSpec(math.max(1, index - 1))
+		else
+			treeTab.activeSpec = isValueInArray(treeTab.specList, activeSpec)
+		end
+		treeTab.modFlag = true
+	else
+		local tab = info.tab(build)
+		if index == activeIndex then
+			info.activate(tab, tab[info.order][index == 1 and 2 or index - 1])
+		end
+		tab[info.delete](tab, tab[info.order][index], index)
+	end
+	build:SyncLoadouts()
+	build.modFlag = true
+	build.buildFlag = true
+end
+
 return Adapter

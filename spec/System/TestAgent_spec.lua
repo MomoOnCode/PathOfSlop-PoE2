@@ -179,6 +179,22 @@ describe("TestAgent", function()
 		assert.are.equals(2, #call("delete_loadout", { name = "Endgame", confirm = true }).loadouts)
 	end)
 
+	it("manages trees, item sets, skill sets and config sets on their own", function()
+		for _, kind in ipairs({ "tree", "items", "skills", "config" }) do
+			assert.are.equals("Second", call("create_set", { kind = kind, name = "Second" })[kind].active)
+			assert.are.equals("Third", call("create_set", { kind = kind, name = "Third", empty = true })[kind].active)
+			assert.are.equals("Default", call("set_active_set", { kind = kind, name = "Default" })[kind].active)
+			assert.are.equals("Renamed", call("rename_set", { kind = kind, name = "Third", new_name = "Renamed" })[kind].names[3])
+			callExpectingError("create_set", { kind = kind, name = "Second" })
+			callExpectingError("delete_set", { kind = kind, name = "Second", confirm = false })
+			assert.are.equals(2, #call("delete_set", { kind = kind, name = "Second", confirm = true })[kind].names)
+			assert.are.equals("Renamed", call("delete_set", { kind = kind, name = "Default", confirm = true })[kind].active)
+		end
+		local sets = call("list_sets")
+		assert.are.equals(1, #sets.tree.names)
+		assert.are.equals(1, #sets.items.names)
+	end)
+
 	it("compares the open build with another build", function()
 		call("set_class", { class = "Monk" })
 		call("set_level", { level = 50 })
