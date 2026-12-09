@@ -4,6 +4,12 @@
 -- It holds method, not game numbers: numbers change every patch and Path of Building has the
 -- current ones, so the guide says which tool to read them from.
 --
+-- Fact-check from time to time (last checked December 2026, game patch 0.5.5, PoB 0.24.0):
+--   * the shape of published guides the notes template follows (Maxroll, Mobalytics, poe-vault);
+--   * the search box syntax in SEARCH STRINGS;
+--   * that the game still has no vendor recipes;
+--   * the defence descriptions in ORDER OF WORK step 4.
+--
 return [[
 HOW TO BUILD A PATH OF EXILE 2 CHARACTER WITH THESE TOOLS
 
@@ -37,11 +43,46 @@ HONEST NUMBERS
 - Judge damage as sustained damage on a boss with realistic uptime, not a peak.
 
 PROGRESSION (GUIDES)
-- A guide is a set of loadouts, one per stage (for example each act, early maps, endgame), each copied from the one before with create_loadout and then edited. Later trees should contain earlier ones; check_progression finds passives a later stage drops, and mark_respec_stage records a deliberate respec.
-- Leveling skills may differ from the endgame skill. Say when to swap and what the swap needs.
-- Use gear a player at that stage could actually have. Never make a build depend on a rare unique to function; offer the budget version first. Give every gear slot a job and upgrade the weakest.
+- A guide is a set of loadouts, one per stage, each copied from the one before with create_loadout and then edited. Stage the campaign by act, with a level or quest trigger for each change inside an act (the points where a skill, spirit or an ascendancy unlocks); stage the endgame by gear and progress (early maps, mid, late), not by level. get_progression_stages gives the acts, the zone levels of their permanent rewards and the resistance penalty for each; set_level before working on a stage.
+- Later trees should contain earlier ones; check_progression finds passives a later stage drops, and mark_respec_stage records a deliberate respec. Respecs cost the player gold, so say so.
+- Leveling skills may differ from the endgame skill. For every build-defining skill, item, keystone or spirit threshold, find the level or quest where it arrives (get_gem, get_item, get_progression_stages) and give the setup to run until then.
+- Gate every swap on a condition the player can check ("when you have X spirit and a weapon with Y"), never on a date or a vague "later".
+- Use gear a player at that stage could actually have: bases from search_bases at that level, modifier tiers from search_affixes at that item level, and only a few good modifiers on leveling rares. Never make a build depend on a rare unique to function; give the version without it first, then the unique as an upgrade. The weapon (or the gem level, for spells) is usually the main damage lever while leveling.
 - Rough targets by stage: resistances rising through the campaign; all three elemental resistances at the cap when entering maps under the endgame penalty; for pinnacle bosses also chaos resistance, a maximum-hit check for each damage type against the boss setting, and an answer to stuns and freezes.
-- Write the plan into the build's notes (set_notes) so it travels with the build.
+
+THE NOTES (set_notes)
+The notes are the written guide that travels with the build. Published guides share a shape; follow it, leave out a section only when it truly does not apply, and keep each one short and specific to this build.
+1. Summary: main skill, ascendancy, damage type, defence layers, how it plays, and the game patch and Path of Building version it was made with.
+2. Strengths and weaknesses: honest, including how gear-dependent it is and its known pain point.
+3. What the build needs: every build-defining item, skill, keystone or threshold, when each arrives, and what to use before then. Say plainly which are essential and which are optional upgrades.
+4. Stage by stage (one block per loadout, named the same): skills and supports to add or swap and the trigger for each; the passive targets for the stage in order; gear goals; what to prioritise; bosses or trials to prepare for.
+5. Skills: final links, the order to use them for clearing and for a single target, which gems to level first, any gems to keep low.
+6. Ascendancy: the order to take the nodes across all the ascensions, any temporary pick to respec later, and when the build expects each ascension, as a condition the player can check. Look up how and when ascendancy points are earned for the current patch; do not rely on memory.
+7. Gear priorities: for each slot, an ordered list of the stats to look for, offence and defence apart; the baseline everything needs (resistances, life or energy shield, attributes for the gems, movement speed on boots).
+8. Upgrade order: what to fix first, second, third (commonly resistances and attribute requirements, then the weapon, then defences), where crafting currency is best spent, and any item level worth waiting for because a key modifier starts rolling there.
+9. Search strings: one or two strings the player can paste into the vendor or stash search box to highlight gear for this build, each with a plain list of what it matches (see SEARCH STRINGS).
+10. Leveling habits that matter for this build: checking vendors, and the crafting, salvaging and combining mechanics worth using (see GAME MECHANICS TO VERIFY).
+11. Flasks and charms, if the build cares.
+12. Permanent campaign rewards: the ones this build must not skip and, where a reward is a locked choice, which option to take and why (get_progression_stages lists them).
+13. Moving to the endgame setup: the exact conditions for the swap, what gets respecced, and the first goals afterwards.
+14. Troubleshooting: what to change if dying, short on damage, out of mana, or short on an attribute.
+15. Assumptions: the configuration the numbers use, anything Path of Building could not calculate, and anything you could not verify that the player should check.
+
+SEARCH STRINGS
+The game's search box takes regular expressions, and guides publish strings that highlight useful gear at a vendor. To write one that is valid:
+- Put each group in double quotes. Inside a group, | means "or". Several groups separated by spaces must all match. A group starting with ! inside the quotes must not match. Plain characters, . .+ \d and [ ] classes are safe; do not use lookaheads or word boundaries.
+- Match against the item's text exactly as the game words and capitalises it: take the wording from Path of Building's own modifier text (search_affixes, get_item), never from memory, and use short fragments that are distinctive.
+- Keep strings short (the box has a length limit that has changed between patches) and check a fragment does not also match a common unrelated modifier.
+- They only work on an English client. Tell the player to test a string at a vendor before relying on it.
+
+GAME MECHANICS TO VERIFY
+Facts about the game outside Path of Building's data go out of date. Before writing any of these into notes, look them up for the current patch, and if you cannot, say it is unverified rather than state it:
+- how and when ascendancy points are earned, and what the trials require;
+- the campaign's shape (acts, expected level at each) beyond what get_progression_stages shows;
+- where gems and spirit come from and at what levels new gem tiers unlock;
+- the crafting benches and what they are called, what salvaging, disenchanting and combining three items give, and how vendors restock;
+- the search box's length limit.
+Path of Exile 2 does not use the first game's vendor recipes; do not cite recipes from Path of Exile 1.
 
 COMMON MISTAKES
 Damage before resistances and recovery. Taking every nearby damage node. Ignoring the points spent travelling to a node. Taking a keystone without reading its downside. Trusting a number that depends on a ticked box. Following advice from an older patch.

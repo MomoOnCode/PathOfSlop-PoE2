@@ -195,7 +195,7 @@ register({
 
 register({
 	name = "set_notes",
-	description = "Replace the text of the build's Notes tab. Set append to add to the end instead.",
+	description = "Replace the text of the build's Notes tab. Set append to add to the end instead. The notes are the written guide that travels with the build: get_build_guide lists the sections they should have (what the build needs and when, stage-by-stage priorities, ascendancy order and timing, gear priorities, upgrade order, search strings, the move to endgame).",
 	inputSchema = schema.input({
 		notes = schema.string("The notes text."),
 		append = schema.boolean("Add to the end of the existing notes instead of replacing them."),
