@@ -89,8 +89,9 @@ local function readOutput(output, name)
 end
 
 --- The stats listed in the sidebar, in order, with the values PoB shows.
-function Adapter.GetSidebarStats(actorName)
-	local build = Adapter.GetBuild()
+--- build defaults to the open build; a comparison build can be passed instead.
+function Adapter.GetSidebarStats(actorName, build)
+	build = build or Adapter.GetBuild()
 	local actor = getActor(build, actorName)
 	local output = actor.output
 	local skillFlags = actor.mainSkill.activeEffect.statSet.skillFlags
@@ -368,13 +369,13 @@ end
 
 -- Window ------------------------------------------------------------------------------------
 
-local VIEW_MODES = { tree = "TREE", skills = "SKILLS", items = "ITEMS", calcs = "CALCS", config = "CONFIG", notes = "NOTES", party = "PARTY", import = "IMPORT" }
+local VIEW_MODES = { tree = "TREE", skills = "SKILLS", items = "ITEMS", calcs = "CALCS", config = "CONFIG", notes = "NOTES", party = "PARTY", import = "IMPORT", compare = "COMPARE" }
 
 --- Switches the tab shown in the window.
 function Adapter.ShowTab(name)
 	local mode = VIEW_MODES[tostring(name):lower()]
 	if not mode then
-		error("Unknown tab '" .. tostring(name) .. "'. Use tree, skills, items, calcs, config, notes, party or import", 0)
+		error("Unknown tab '" .. tostring(name) .. "'. Use tree, skills, items, calcs, config, notes, party, import or compare", 0)
 	end
 	Adapter.GetBuild().viewMode = mode
 end
@@ -916,8 +917,8 @@ local function describeGroup(build, group, index)
 	}
 end
 
-function Adapter.ListSkillGroups()
-	local build = Adapter.GetBuild()
+function Adapter.ListSkillGroups(build)
+	build = build or Adapter.GetBuild()
 	local groups = { }
 	for index, group in ipairs(build.skillsTab.socketGroupList) do
 		groups[index] = describeGroup(build, group, index)
@@ -1205,8 +1206,8 @@ local function getSlot(build, slotName)
 end
 
 --- Equipped items by slot, and the items in the build that are not equipped.
-function Adapter.ListItems(full)
-	local build = Adapter.GetBuild()
+function Adapter.ListItems(full, build)
+	build = build or Adapter.GetBuild()
 	local itemsTab = build.itemsTab
 	local equipped, usedIds = { }, { }
 	for _, slot in ipairs(itemsTab.orderedSlots) do
@@ -1616,6 +1617,144 @@ function Adapter.CompareLoadoutTrees(parentName, childName)
 		return a.id < b.id
 	end)
 	return missing
+end
+
+-- Comparison builds -----------------------------------------------------------------------
+-- PoB's Compare tab holds other builds next to the open one, each fully calculated.
+
+local function getComparison(index)
+	local compareTab = Adapter.GetBuild().compareTab
+	local entry = compareTab.compareEntries[tonumber(index) or compareTab.activeCompareIndex]
+	if not entry then
+		error("No comparison build " .. tostring(index) .. ". There are " .. #compareTab.compareEntries .. "; add one with add_comparison", 0)
+	end
+	return entry, compareTab
+end
+
+--- Reads the XML of a saved build in the builds folder.
+function Adapter.ReadBuildFile(name)
+	local path = resolveBuildFile(name)
+	local file = io.open(path, "r")
+	if not file then
+		error("No build file at " .. path, 0)
+	end
+	local xmlText = file:read("*a")
+	file:close()
+	return xmlText
+end
+
+--- Adds a build to the Compare tab without touching the open build. Returns its number.
+function Adapter.AddComparison(xmlText, label)
+	local compareTab = Adapter.GetBuild().compareTab
+	local dbXML, errMsg = common.xml.ParseXML(xmlText)
+	if errMsg or not dbXML or not dbXML[1] or dbXML[1].elem ~= "PathOfBuilding2" then
+		error("That is not a Path of Building (PoE2) build" .. (errMsg and (": " .. tostring(errMsg)) or ""), 0)
+	end
+	if not compareTab:ImportBuild(xmlText, label or "Comparison build") then
+		error("Path of Building could not load that build for comparison", 0)
+	end
+	return #compareTab.compareEntries
+end
+
+function Adapter.ListComparisons()
+	local compareTab = Adapter.GetBuild().compareTab
+	local list = { }
+	for index, entry in ipairs(compareTab.compareEntries) do
+		local used, ascendancyUsed = entry.spec:CountAllocNodes()
+		list[index] = {
+			index = index,
+			label = entry.label,
+			className = entry.spec.curClassName,
+			ascendancyName = entry.spec.curAscendClassName,
+			level = entry.characterLevel,
+			passivePointsUsed = used,
+			ascendancyPointsUsed = ascendancyUsed,
+			shownInCompareTab = index == compareTab.activeCompareIndex,
+		}
+	end
+	return list
+end
+
+function Adapter.RemoveComparison(index)
+	local entry, compareTab = getComparison(index)
+	for position, other in ipairs(compareTab.compareEntries) do
+		if other == entry then
+			compareTab:RemoveBuild(position)
+			break
+		end
+	end
+	return entry.label
+end
+
+--- Sidebar stats of the open build and a comparison build, side by side.
+function Adapter.CompareStats(index)
+	local entry = getComparison(index)
+	local order, rows = { }, { }
+	for _, stat in ipairs(Adapter.GetSidebarStats("player")) do
+		rows[stat.stat] = { stat = stat.stat, label = stat.label, open = stat.value, compared = 0 }
+		order[#order + 1] = stat.stat
+	end
+	for _, stat in ipairs(Adapter.GetSidebarStats("player", entry)) do
+		if not rows[stat.stat] then
+			rows[stat.stat] = { stat = stat.stat, label = stat.label, open = 0 }
+			order[#order + 1] = stat.stat
+		end
+		rows[stat.stat].compared = stat.value
+	end
+	local list = { }
+	for _, name in ipairs(order) do
+		local row = rows[name]
+		row.difference = row.compared - row.open
+		list[#list + 1] = row
+	end
+	return list
+end
+
+--- Passive nodes the open build and a comparison build do not share.
+function Adapter.CompareTrees(index)
+	local entry = getComparison(index)
+	local openNodes = allocatedNodes(Adapter.GetBuild().spec)
+	local comparedNodes = allocatedNodes(entry.spec)
+	local function difference(from, other)
+		local named, small = { }, 0
+		for id, node in pairs(from) do
+			if not other[id] then
+				if node.type == "Normal" then
+					small = small + 1
+				else
+					named[#named + 1] = describeNode(node, true)
+				end
+			end
+		end
+		table.sort(named, function(a, b)
+			return a.id < b.id
+		end)
+		return { notablesAndKeystones = named, smallPassives = small }
+	end
+	return {
+		onlyInOpenBuild = difference(openNodes, comparedNodes),
+		onlyInComparedBuild = difference(comparedNodes, openNodes),
+	}
+end
+
+function Adapter.GetComparisonItems(index)
+	return Adapter.ListItems(true, (getComparison(index)))
+end
+
+function Adapter.GetComparisonSkills(index)
+	return Adapter.ListSkillGroups((getComparison(index)))
+end
+
+--- Shows one comparison build in the Compare tab.
+function Adapter.ShowComparison(index)
+	local entry, compareTab = getComparison(index)
+	for position, other in ipairs(compareTab.compareEntries) do
+		if other == entry then
+			compareTab.activeCompareIndex = position
+		end
+	end
+	compareTab:UpdateBuildSelector()
+	Adapter.GetBuild().viewMode = "COMPARE"
 end
 
 return Adapter

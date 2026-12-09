@@ -156,7 +156,7 @@ register({
 	name = "show_tab",
 	description = "Switch the tab shown in the Path of Building window, so the user can see what is being worked on.",
 	inputSchema = schema.input({
-		tab = schema.string("Tab to show.", { "tree", "skills", "items", "calcs", "config", "notes", "party", "import" }),
+		tab = schema.string("Tab to show.", { "tree", "skills", "items", "calcs", "config", "notes", "party", "import", "compare" }),
 	}, { "tab" }),
 	handler = function(args)
 		adapter.ShowTab(args.tab)
