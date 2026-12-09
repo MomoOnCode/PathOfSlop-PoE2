@@ -9,6 +9,10 @@
 --   * the search box syntax in SEARCH STRINGS;
 --   * that the game still has no vendor recipes;
 --   * the defence descriptions in ORDER OF WORK step 4.
+-- Read against the 1.0 patch notes on 2026-12-09: nothing in them changes the method below. They
+-- remove the Interludes, add Acts 5 and 6, move jewel sockets off the main paths of the passive
+-- tree, and rename the Reforging Bench to the Forgemaster's Bench. They do not mention any change
+-- to how ascendancy points are earned or to the search box.
 --
 return [[
 HOW TO BUILD A PATH OF EXILE 2 CHARACTER WITH THESE TOOLS
