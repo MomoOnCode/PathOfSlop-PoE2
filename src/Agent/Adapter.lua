@@ -1127,6 +1127,16 @@ function Adapter.SetSkillGroup(groupNumber, change)
 	if change.count ~= nil then
 		group.groupCount = math.max(0, tonumber(change.count) or 1)
 	end
+	if change.weaponSet ~= nil then
+		local wanted = tostring(change.weaponSet):lower()
+		if wanted ~= "1" and wanted ~= "2" and wanted ~= "both" then
+			error("weapon_set must be 1, 2 or both", 0)
+		elseif build.skillsTab:IsSocketGroupWeaponSetLocked(group) then
+			error("This skill group's weapon set is fixed by the item that grants it", 0)
+		end
+		group.set1 = wanted ~= "2"
+		group.set2 = wanted ~= "1"
+	end
 	afterSkillEdit(build, group)
 	return describeGroup(build, group, tonumber(groupNumber))
 end
@@ -3383,6 +3393,205 @@ function Adapter.GetProgressionStages()
 		resistancePenaltySettings = penalties,
 		passivePointsFromLevels = "one per character level after the first",
 		ascendancyPointsMax = 8,
+	}
+end
+
+-- Skill options and weapon sets ------------------------------------------------------------
+
+local function activeSkillOf(group, activeSkillIndex)
+	local list = group.displaySkillList
+	if not (list and list[1]) then
+		error("That skill group has no active skill", 0)
+	end
+	local index = tonumber(activeSkillIndex) or group.mainActiveSkill or 1
+	local activeSkill = list[index]
+	if not activeSkill then
+		error("That skill group has " .. #list .. " active skill(s); there is no number " .. tostring(index), 0)
+	end
+	return activeSkill, index
+end
+
+local function minionChoices(build, activeSkill)
+	local effect = activeSkill.activeEffect.grantedEffect
+	local choices = { }
+	for _, minionId in ipairs(activeSkill.minionList or effect.minionList or { }) do
+		local minion = build.data.minions[minionId]
+		if minion then
+			choices[#choices + 1] = { id = minionId, name = minion.name }
+		end
+	end
+	return choices
+end
+
+--- The per-skill choices PoB shows under the main skill: which version of the skill is measured
+--- (stat set), which part, how many stages, mines, and which minion.
+function Adapter.GetSkillOptions(groupNumber)
+	local build = Adapter.GetBuild()
+	Adapter.EnsureCalculated()
+	local group = getGroup(build, groupNumber)
+	local skills = { }
+	for index, activeSkill in ipairs(group.displaySkillList or { }) do
+		local effect = activeSkill.activeEffect.grantedEffect
+		local src = activeSkill.activeEffect.srcInstance
+		local entry = { activeSkill = index, name = effect.name, selected = index == (group.mainActiveSkill or 1) }
+		if effect.statSets and #effect.statSets > 1 then
+			entry.statSets = { }
+			for setIndex, statSet in ipairs(effect.statSets) do
+				entry.statSets[setIndex] = Adapter.Plain(statSet.label or ("Set " .. setIndex))
+			end
+			entry.statSet = src.statSet and src.statSet[effect.id] or 1
+		end
+		if effect.parts and #effect.parts > 1 then
+			entry.parts = { }
+			for partIndex, part in ipairs(effect.parts) do
+				entry.parts[partIndex] = Adapter.Plain(part.name)
+			end
+			entry.part = src.skillPart or 1
+		end
+		local part = effect.parts and effect.parts[src.skillPart or 1]
+		local flags = activeSkill.activeEffect.statSet and activeSkill.activeEffect.statSet.skillFlags or { }
+		if (part and part.stages) or flags.multiStage then
+			entry.stages = src.skillStageCount or (part and part.stagesMin) or activeSkill.skillData.stagesMin or 1
+			entry.stagesMax = activeSkill.skillData.stagesMax or (part and part.stagesMax) or nil
+		end
+		if flags.mine then
+			entry.mineCount = src.skillMineCount
+		end
+		local minions = minionChoices(build, activeSkill)
+		if #minions > 0 then
+			entry.minions = minions
+			entry.minion = src.skillMinion or minions[1].id
+		end
+		skills[index] = entry
+	end
+	return {
+		group = tonumber(groupNumber),
+		weaponSet = Adapter.Plain(build.skillsTab:GetSocketGroupWeaponSetLabel(group)),
+		includeInFullDPS = group.includeInFullDPS and true or false,
+		activeSkills = skills,
+	}
+end
+
+--- Sets the per-skill choices for one active skill of a group.
+function Adapter.SetSkillOptions(groupNumber, options)
+	local build = Adapter.GetBuild()
+	Adapter.EnsureCalculated()
+	local group = getGroup(build, groupNumber)
+	local activeSkill = activeSkillOf(group, options.activeSkill)
+	local effect = activeSkill.activeEffect.grantedEffect
+	local src = activeSkill.activeEffect.srcInstance
+	local function pick(value, names, what)
+		local index = tonumber(value)
+		if not index then
+			for nameIndex, name in ipairs(names) do
+				if Adapter.Plain(name):lower() == tostring(value):lower() then
+					index = nameIndex
+				end
+			end
+		end
+		if not index or not names[index] then
+			local plain = { }
+			for nameIndex, name in ipairs(names) do
+				plain[nameIndex] = Adapter.Plain(name)
+			end
+			error("Unknown " .. what .. " '" .. tostring(value) .. "'. Choices: " .. table.concat(plain, ", "), 0)
+		end
+		return index
+	end
+	if options.statSet ~= nil then
+		local names = { }
+		for index, statSet in ipairs(effect.statSets or { }) do
+			names[index] = statSet.label or ("Set " .. index)
+		end
+		local index = pick(options.statSet, names, "version")
+		src.statSet = src.statSet or { }
+		src.statSet[effect.id] = index
+		src.statSetCalcs = src.statSetCalcs or { }
+		src.statSetCalcs[effect.id] = index
+	end
+	if options.part ~= nil then
+		local names = { }
+		for index, part in ipairs(effect.parts or { }) do
+			names[index] = part.name
+		end
+		if #names == 0 then
+			error(effect.name .. " has no parts to choose between", 0)
+		end
+		src.skillPart = pick(options.part, names, "part")
+		src.skillPartCalcs = src.skillPart
+	end
+	if options.stages ~= nil then
+		local stages = tonumber(options.stages)
+		if not stages or stages < 0 then
+			error("stages must be a number", 0)
+		end
+		src.skillStageCount = stages
+		src.skillStageCountCalcs = stages
+	end
+	if options.mineCount ~= nil then
+		src.skillMineCount = tonumber(options.mineCount)
+		src.skillMineCountCalcs = src.skillMineCount
+	end
+	if options.minion ~= nil then
+		local chosen
+		local minions = minionChoices(build, activeSkill)
+		for _, minion in ipairs(minions) do
+			if minion.id == options.minion or minion.name:lower() == tostring(options.minion):lower() then
+				chosen = minion
+			end
+		end
+		if not chosen then
+			local names = { }
+			for index, minion in ipairs(minions) do
+				names[index] = minion.name
+			end
+			error("Unknown minion '" .. tostring(options.minion) .. "'. Choices: " .. table.concat(names, ", "), 0)
+		end
+		src.skillMinion = chosen.id
+		src.skillMinionCalcs = chosen.id
+	end
+	build.modFlag = true
+	build.buildFlag = true
+end
+
+--- Which weapon set is in hand: 1 or 2. Skills bound to one set always use that set's weapons.
+function Adapter.GetActiveWeaponSet()
+	return Adapter.GetBuild().itemsTab.activeItemSet.useSecondWeaponSet and 2 or 1
+end
+
+function Adapter.SetActiveWeaponSet(weaponSet)
+	local build = Adapter.GetBuild()
+	weaponSet = tonumber(weaponSet)
+	if weaponSet ~= 1 and weaponSet ~= 2 then
+		error("weapon_set must be 1 or 2", 0)
+	end
+	build.itemsTab.activeItemSet.useSecondWeaponSet = weaponSet == 2
+	build.itemsTab:AddUndoState()
+	build.buildFlag = true
+end
+
+--- The two weapon sets: what is in each hand of each, and the passive points given to each.
+function Adapter.GetWeaponSets()
+	local build = Adapter.GetBuild()
+	local function slotItem(name)
+		local slot = build.itemsTab.slots[name]
+		local item = slot and build.itemsTab.items[slot.selItemId]
+		return item and Adapter.Plain(item.name) or nil
+	end
+	local _, _, _, _, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
+	local groups = { }
+	for index, group in ipairs(build.skillsTab.socketGroupList) do
+		groups[index] = {
+			group = index,
+			label = Adapter.Plain((group.label and group.label:match("%S")) and group.label or group.displayLabel or ""),
+			weaponSet = Adapter.Plain(build.skillsTab:GetSocketGroupWeaponSetLabel(group)),
+		}
+	end
+	return {
+		active = Adapter.GetActiveWeaponSet(),
+		set1 = { mainHand = slotItem("Weapon 1"), offHand = slotItem("Weapon 2"), slots = { "Weapon 1", "Weapon 2" }, passivePoints = weaponSet1 },
+		set2 = { mainHand = slotItem("Weapon 1 Swap"), offHand = slotItem("Weapon 2 Swap"), slots = { "Weapon 1 Swap", "Weapon 2 Swap" }, passivePoints = weaponSet2 },
+		skillGroups = groups,
 	}
 end
 

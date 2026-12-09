@@ -26,7 +26,11 @@ WORKING WITH THE PLAYER
 
 ORDER OF WORK
 1. One engine. Pick one main skill and one way of dealing damage (hits, crits, an ailment, or damage over time) and make it work on ordinary gear. Splitting investment leaves everything weak.
-2. Make the numbers honest before optimising (see LOOKING THINGS UP
+2. Make the numbers honest before optimising (see WEAPON SETS AND SKILL OPTIONS
+- A character carries two weapon sets and the game swaps to the right one per skill. Use the second set when a skill needs a different weapon or different passives: equip into Weapon 1 Swap, bind the skill with set_skill_group weapon_set, and spend that set's own passive points with allocate_node weapon_set. get_weapon_sets shows the whole arrangement. Say in the notes which skills use which set and why.
+- Many skills have several versions, parts or stages, and Path of Building measures only the one selected. get_skill_options shows them; set them to what the player really does, and never leave stages at a maximum the player cannot keep up.
+
+LOOKING THINGS UP
 - get_gem shows a gem's requirements, costs and stat lines. search_bases finds the item bases a character of a given level can wear, and search_affixes the modifiers and ranges that can roll on one. Write rares on a base that fits the stage, not on a starter base.
 - Searches return a page: when total is larger than what came back, pass offset to read on.
 - Set the level for a stage first (set_level). allocate_node then reports passive points used and left for that level.

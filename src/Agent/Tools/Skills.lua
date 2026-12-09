@@ -94,17 +94,19 @@ register({
 
 register({
 	name = "set_skill_group",
-	description = "Change a skill group: its label, whether it is enabled, and whether it counts toward Full DPS (and how many times). Full DPS should include only skills that really are used together.",
+	description = "Change a skill group: its label, whether it is enabled, which weapon set it is used with, and whether it counts toward Full DPS (and how many times). A skill bound to weapon set 1 or 2 is always calculated with that set's weapons and that set's passive points, whichever set is in hand. Full DPS should include only skills that really are used together.",
 	inputSchema = schema.input({
 		group = groupParam,
 		label = schema.string("New label."),
 		enabled = schema.boolean("Whether the group is enabled."),
 		include_in_full_dps = schema.boolean("Whether the group counts toward Full DPS."),
+		weapon_set = schema.string("Weapon set the skill is used with.", { "1", "2", "both" }),
 		count = schema.number("How many times the group counts toward Full DPS. Default 1."),
 	}, { "group" }),
 	handler = function(args)
 		return change(function()
 			args.includeInFullDPS = args.include_in_full_dps
+			args.weaponSet = args.weapon_set
 			return { group = adapter.SetSkillGroup(args.group, args) }
 		end)
 	end,
@@ -136,5 +138,38 @@ register({
 	readOnly = true,
 	handler = function(args)
 		return adapter.GetGem(args.name, args.level, args.quality)
+	end,
+})
+
+register({
+	name = "get_skill_options",
+	description = "Show the choices each active skill in a group offers, as the dropdowns under the main skill do: which version of the skill is measured (for skills with several, e.g. the hit and a later explosion), which part, how many stages, how many mines, and which minion. Also shows the group's weapon set. Check this for any skill whose damage looks wrong: the number may be for the wrong part or one stage.",
+	inputSchema = schema.input({ group = groupParam }, { "group" }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetSkillOptions(args.group)
+	end,
+})
+
+register({
+	name = "set_skill_options",
+	description = "Set the choices for one active skill in a group: version, part, stage count, mine count or minion. Give names or positions as get_skill_options lists them. Stages must be what the player can really keep up, not the maximum.",
+	inputSchema = schema.input({
+		group = groupParam,
+		active_skill = schema.integer("Which active skill in the group. Default is the selected one."),
+		version = { type = { "string", "integer" }, description = "Which version (stat set) of the skill to measure." },
+		part = { type = { "string", "integer" }, description = "Which part of the skill to measure." },
+		stages = schema.integer("Number of stages."),
+		mine_count = schema.integer("Number of active mines."),
+		minion = schema.string("Minion name or id."),
+	}, { "group" }),
+	handler = function(args)
+		return change(function()
+			adapter.SetSkillOptions(args.group, {
+				activeSkill = args.active_skill, statSet = args.version, part = args.part,
+				stages = args.stages, mineCount = args.mine_count, minion = args.minion,
+			})
+			return adapter.GetSkillOptions(args.group)
+		end)
 	end,
 })

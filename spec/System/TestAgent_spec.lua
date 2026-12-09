@@ -251,6 +251,28 @@ describe("TestAgent", function()
 		assert.is_true(#timeline.resistancePenaltySettings > 3)
 	end)
 
+	it("handles weapon sets and skill options", function()
+		local sets = call("get_weapon_sets")
+		assert.are.equals(1, sets.active)
+		assert.are.equals(2, call("set_active_weapon_set", { weapon_set = 2 }).active)
+		call("set_active_weapon_set", { weapon_set = 1 })
+		callExpectingError("set_active_weapon_set", { weapon_set = 3 })
+		call("add_skill_group", { gems = { { name = "Falling Thunder", level = 10 } } })
+		local groups = call("list_skills").groups
+		if #groups > 0 then
+			assert.are.equals("Set 2", call("set_skill_group", { group = 1, weapon_set = "2" }).group.weaponSet)
+			call("set_skill_group", { group = 1, weapon_set = "both" })
+			local options = call("get_skill_options", { group = 1 }).activeSkills[1]
+			assert.is_table(options)
+			if options.statSets then
+				local last = #options.statSets
+				local changed = call("set_skill_options", { group = 1, version = options.statSets[last] })
+				assert.are.equals(last, changed.activeSkills[1].statSet)
+			end
+			callExpectingError("set_skill_options", { group = 1, part = "No Such Part" })
+		end
+	end)
+
 	it("compares the open build with another build", function()
 		call("set_class", { class = "Monk" })
 		call("set_level", { level = 50 })

@@ -50,3 +50,15 @@ runtime/SimpleGraphic/Screenshots
 
 .emmyrc.json
 .luarc.json
+
+# Agent fork: local notes and tool files that must never be committed
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.mcp.json
+*.pdf
+POB_AGENT_FORK_BRIEF*
+rebase_notes*
+*patch*notes*
+Path_of_Exile_2*

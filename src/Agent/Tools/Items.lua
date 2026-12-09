@@ -119,3 +119,25 @@ register({
 		return { total = total, bases = bases }
 	end,
 })
+
+register({
+	name = "get_weapon_sets",
+	description = "Show the two weapon sets: the weapons in each (set 2 uses the slots Weapon 1 Swap and Weapon 2 Swap), the passive points given to each, which set is in hand, and which set each skill group is bound to. A character can carry two sets and the game swaps to the right one for each skill, so a build can use, say, a staff for one skill and a different weapon for another.",
+	inputSchema = schema.input({ }),
+	readOnly = true,
+	handler = function(args)
+		return adapter.GetWeaponSets()
+	end,
+})
+
+register({
+	name = "set_active_weapon_set",
+	description = "Choose which weapon set is in hand, 1 or 2. This decides the weapons used by skills bound to both sets and which set's passive points count for the sidebar numbers. To build a second set: equip_item into Weapon 1 Swap, bind skills with set_skill_group weapon_set, and give the set its own passives with allocate_node weapon_set.",
+	inputSchema = schema.input({ weapon_set = schema.integer("1 or 2.") }, { "weapon_set" }),
+	handler = function(args)
+		return change(function()
+			adapter.SetActiveWeaponSet(args.weapon_set)
+			return adapter.GetWeaponSets()
+		end)
+	end,
+})
