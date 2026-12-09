@@ -138,7 +138,14 @@ function Adapter.SnapshotStats()
 			end
 		end
 	end
-	return snapshot
+	-- A copy of every plain number in the output, for stats the sidebar is not showing
+	local raw = { }
+	for name, value in pairs(getActor(build, "player").output) do
+		if type(value) == "number" and isFinite(value) then
+			raw[name] = value
+		end
+	end
+	return snapshot, raw
 end
 
 --- Values of named output stats. Unknown names come back as missing.
@@ -1364,7 +1371,6 @@ function Adapter.AddItem(text, options)
 	if not item.base then
 		error("Path of Building could not read that item: no known base type was found in the text", 0)
 	end
-	itemsTab:CopyAnointsAndAugments(item, main.migrateAugments, false)
 	item:NormaliseQuality()
 	-- PoB raises low quality to its default (20%); keep what the text says, and none if it says nothing
 	if item.base and item.base.quality and not item.uniqueID then
@@ -2241,9 +2247,12 @@ function Adapter.RankNodes(options)
 		return true
 	end
 	local candidates = { }
+	local _, ascendancyUsed = spec:CountAllocNodes()
+	local ascendancyFull = (ascendancyUsed or 0) >= 8
 	for _, node in pairs(spec.nodes) do
 		local typeName = node.isAttribute and "Attribute" or node.type
 		if node.modKey ~= "" and not HIDDEN_NODE_TYPES[node.type] and not isOtherAscendancy(spec, node)
+			and (options.allocated or not (node.ascendancyName and ascendancyFull))
 			and not build.calcsTab.mainEnv.grantedPassives[node.id]
 			and (not wantedType or tostring(typeName):lower() == wantedType) then
 			if options.allocated then
@@ -2264,6 +2273,7 @@ function Adapter.RankNodes(options)
 		return a.id < b.id
 	end)
 	local start, ranked, cache, stoppedEarly = GetTime(), { }, { }, false
+	local ownCache = { }
 	for _, node in ipairs(candidates) do
 		if GetTime() - start > RANK_TIME_LIMIT then
 			stoppedEarly = true
@@ -2293,6 +2303,25 @@ function Adapter.RankNodes(options)
 			entry.gain = gain
 			entry.gainPercent = percentOf(gain, base)
 			entry.gainPerPoint = gain / points
+			if node.ascendancyName then
+				entry.pointType = "ascendancy"
+			end
+			if points > 1 and not options.allocated then
+				-- What the node gives without the nodes on the way to it
+				local own = ownCache[node.modKey]
+				if not own then
+					own = calcFunc({ addNodes = { [node] = true } })
+					ownCache[node.modKey] = own
+				end
+				entry.ownGainPercent = percentOf(readPowerStat(own, powerStat) - base, base)
+			end
+			local text = table.concat(entry.stats or { }, " "):lower()
+			if text:find(" if ", 1, true) or text:find("while ", 1, true) or text:find("recently", 1, true) or text:find(" against ", 1, true) or text:find(" within ", 1, true) or text:find(" per ", 1, true) then
+				entry.conditional = true
+			end
+			if options.brief then
+				entry.stats = nil
+			end
 			if points > 1 and not options.allocated then
 				local via = { }
 				for index = 1, points - 1 do
@@ -2357,6 +2386,7 @@ function Adapter.RankSupports(index, options)
 		local effect = gemData.grantedEffect
 		if effect and effect.support and not effect.legacy and not effect.fromItem and not effect.fromTree
 			and not inGroup[gemData.name] and (options.lineage ~= false or not effect.isLineage)
+			and (not tonumber(options.maxTier) or options.lineage == true or not effect.isLineage)
 			and (not tonumber(options.maxTier) or (tonumber(gemData.Tier) or 0) <= tonumber(options.maxTier)) then
 			for _, activeSkill in ipairs(group.displaySkillList) do
 				if calcLib.canGrantedEffectSupportActiveSkill(effect, activeSkill) then
@@ -2540,6 +2570,23 @@ function Adapter.CheckBuild()
 	if mana.costPerUse > mana.unreserved then
 		problem("The main skill costs %d mana but only %d is available", mana.costPerUse, mana.unreserved)
 	end
+	mana.costPerSecond = mana.costPerUse * number("Speed")
+	mana.recoveredPerSecond = mana.regenPerSecond + number("ManaLeechGainRate")
+	if mana.costPerUse > 0 and mana.costPerSecond > mana.recoveredPerSecond then
+		mana.secondsUntilEmpty = mana.unreserved / (mana.costPerSecond - mana.recoveredPerSecond)
+		note("Using the main skill without pause costs %d mana a second against %d recovered: mana lasts about %.0f seconds without a flask or another source", mana.costPerSecond, mana.recoveredPerSecond, mana.secondsUntilEmpty)
+	end
+	-- Gems above the character's level
+	for index, group in ipairs(build.skillsTab.socketGroupList) do
+		if group.enabled and not group.source then
+			for _, gemInstance in ipairs(group.gemList) do
+				local needs = tonumber(gemInstance.reqLevel)
+				if gemInstance.enabled and needs and needs > build.characterLevel then
+					problem("%s (level %s) in skill group %d needs character level %d but the character is level %d", tostring(gemInstance.nameSpec), tostring(gemInstance.level), index, needs, build.characterLevel)
+				end
+			end
+		end
+	end
 
 	-- Passive points
 	local used, ascendancyUsed, _, _, weaponSet1, weaponSet2 = build.spec:CountAllocNodes()
@@ -2631,6 +2678,7 @@ function Adapter.CheckBuild()
 	local assumptions = {
 		enemy = configValue(configTab, "enemyIsBoss"),
 		resistancePenalty = configValue(configTab, "resistancePenalty"),
+		enemyDistance = configValue(configTab, "enemyDistance"),
 		conditionsSet = conditions,
 		fullDpsGroups = fullDps,
 		customModifiers = { },
@@ -2706,6 +2754,42 @@ local function equippedSlotName(build, item)
 	error(Adapter.Plain(item.name) .. " is not equipped, so there is nothing to measure it against. Equip it first", 0)
 end
 
+--- Items belong to the whole build and item sets only point at them, so editing one in place
+--- would change every loadout that uses it. If another item set uses this item, the active set
+--- gets its own copy to edit. Returns the id to edit and the names of the sets that keep the old one.
+local function detachSharedItem(build, itemId)
+	local itemsTab = build.itemsTab
+	itemId = tonumber(itemId)
+	local item = itemsTab.items[itemId or 0]
+	if not item then
+		error("No item with id " .. tostring(itemId) .. ". Use list_items", 0)
+	end
+	local shared = { }
+	for setId, set in pairs(itemsTab.itemSets) do
+		if setId ~= itemsTab.activeItemSetId then
+			for _, slot in pairs(set) do
+				if type(slot) == "table" and slot.selItemId == itemId then
+					shared[#shared + 1] = set.title or "Default"
+					break
+				end
+			end
+		end
+	end
+	if #shared == 0 then
+		return itemId, nil
+	end
+	local copy = new("Item"):Item(item:BuildRaw())
+	copy:BuildModList()
+	itemsTab:AddItem(copy, true)
+	for _, slot in pairs(itemsTab.slots) do
+		if slot.selItemId == itemId then
+			slot:SetSelItemId(copy.id)
+		end
+	end
+	table.sort(shared)
+	return copy.id, shared
+end
+
 local function copyItem(item)
 	local copy = new("Item"):Item(item:BuildRaw())
 	copy.id = item.id
@@ -2757,11 +2841,14 @@ end
 function Adapter.SetRunes(itemId, runes, sockets)
 	local build = Adapter.GetBuild()
 	-- Edit a copy and swap it in, so undo still has the item as it was
+	local sharedWith
+	itemId, sharedWith = detachSharedItem(build, itemId)
 	local item = copyItem(getItem(build, itemId))
 	if sockets ~= nil then
 		local count = tonumber(sockets)
-		if not count or count < 0 or count > 6 then
-			error("sockets must be 0 to 6", 0)
+		local most = tonumber(item.base and item.base.socketLimit) or 6
+		if not count or count < 0 or count > most then
+			error(Adapter.Plain(item.name) .. " can have 0 to " .. most .. " rune sockets", 0)
 		end
 		item.itemSocketCount = count
 	end
@@ -2795,7 +2882,7 @@ function Adapter.SetRunes(itemId, runes, sockets)
 	item:BuildModList()
 	build.itemsTab.items[item.id] = item
 	afterItemEdit(build)
-	return { item = Adapter.Plain(item.name), sockets = item.itemSocketCount, runes = currentRunes(item) }
+	return { item = Adapter.Plain(item.name), id = item.id, sockets = item.itemSocketCount, runes = currentRunes(item), copiedBecauseSharedWith = sharedWith }
 end
 
 --- Ranks the runes that fit one socket of an equipped item by what each would add to a stat.
@@ -2895,6 +2982,8 @@ end
 --- Anoints an item with a notable passive, or removes its anoint when node is nil.
 function Adapter.SetAnoint(itemId, nodeIdOrName, enchantSlot)
 	local build = Adapter.GetBuild()
+	local sharedWith
+	itemId, sharedWith = detachSharedItem(build, itemId)
 	local item = getItem(build, itemId)
 	enchantSlot = math.max(1, tonumber(enchantSlot) or 1)
 	local node
@@ -2908,7 +2997,7 @@ function Adapter.SetAnoint(itemId, nodeIdOrName, enchantSlot)
 	build.itemsTab.items[item.id] = anointed
 	anointed:BuildModList()
 	afterItemEdit(build)
-	return { item = Adapter.Plain(anointed.name), anoints = currentAnoints(anointed) }
+	return { item = Adapter.Plain(anointed.name), id = anointed.id, anoints = currentAnoints(anointed), copiedBecauseSharedWith = sharedWith }
 end
 
 --- Ranks the notables that could be anointed on an equipped item by what each would add to a stat.

@@ -25,7 +25,7 @@ register({
 
 register({
 	name = "set_runes",
-	description = "Put runes or soul cores into an item's sockets, and optionally change how many sockets it has. runes is a list by socket position; use \"None\" to leave a socket empty. Sockets not listed are emptied.",
+	description = "Put runes or soul cores into an item's sockets, and optionally change how many sockets it has. runes is a list by socket position; use \"None\" to leave a socket empty. Sockets not listed are emptied. An added item starts with no rune sockets: pass sockets to give it some, up to the base's limit (search_bases shows it as sockets). If another loadout uses the same item, this loadout gets its own copy first (copiedBecauseSharedWith), so the other loadouts are not changed.",
 	inputSchema = schema.input({
 		item = itemParam,
 		runes = schema.list("Rune names by socket, from list_runes."),
@@ -55,7 +55,7 @@ register({
 
 register({
 	name = "set_anoint",
-	description = "Anoint an item (normally the amulet) so it grants a notable passive without spending points, or remove its anoint by leaving node out. Only notables with an anoint recipe can be used; rank_anoints lists them by value.",
+	description = "Anoint an item (normally the amulet) so it grants a notable passive without spending points, or remove its anoint by leaving node out. Only notables with an anoint recipe can be used; rank_anoints lists them by value. If another loadout uses the same item, this loadout gets its own copy first.",
 	inputSchema = schema.input({
 		item = itemParam,
 		node = { type = { "string", "integer" }, description = "Notable's exact name or node id. Leave out to remove the anoint." },

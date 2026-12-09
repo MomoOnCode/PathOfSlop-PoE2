@@ -42,6 +42,7 @@ LOOKING THINGS UP
 - Searches return a page: when total is larger than what came back, pass offset to read on.
 - Set the level for a stage first (set_level). allocate_node then reports passive points used and left for that level.
 - Some skills, triggered ones especially, get no DPS figure from Path of Building. Judge them by AverageDamage per hit and say that uptime and trigger rate are your own estimate.
+- An added item has no rune sockets until set_runes gives it some; search_bases shows the most a base can have. Early leveling items realistically have few or none.
 - Item text is taken as written. Write a base's implicit line yourself (search_bases shows it), and add a 'Quality: N' line only if the player would really have that quality; without one it is 0.
 - Skill group numbers can shift when an item that grants a skill is equipped or removed. Check list_skills after item changes before editing a group by number.
 - rank_supports max_tier keeps the list to support tiers the character can have at that stage.
@@ -49,6 +50,9 @@ LOOKING THINGS UP
 HONEST NUMBERS
 - Set the enemy to the content you are claiming (set_config_option enemyIsBoss, a list: None, Boss, Pinnacle, Uber). A new build starts on the hardest enemy and penalty, and a copied loadout keeps its source's and the resistance penalty to the right act or endgame. Say which you used.
 - A configuration box (enemy shocked, charges, stages, "recently" effects, flasks) may only be ticked if the build has a real source for it with realistic uptime. Effects that need kills do not exist on a boss.
+- Set the distance to the enemy (set_config_option enemyDistance) to where the character really fights. The default is close range, which credits "close" bonuses and denies "far" ones: wrong for a bow or a spell cast from range.
+- Some effects count without any box being ticked: an enabled mark or curse group applies to every hit, and some options start at a generous default. check_build lists every condition in force under conditionsSet, including ones you never set; go through them all.
+- rank_nodes and rank_supports count conditional bonuses in full. Entries marked conditional need a real source for the condition; for a node several points away compare gain with ownGainPercent to see what the node itself gives.
 - Full DPS should include only skills that really are used together. A group is not included until you include it (set_skill_group include_in_full_dps); with none included Full DPS reads 0.
 - Maximum hit taken per damage type answers "will this one-shot me". Effective hit pool is a modelled average and is not the same thing.
 - Lines Path of Building does not understand (list_unsupported_mods) are missing from the numbers. Do not paper over them with custom modifiers unless you tell the player exactly what you assumed.
@@ -56,6 +60,9 @@ HONEST NUMBERS
 
 PROGRESSION (GUIDES)
 - A guide is a set of loadouts, one per stage, each copied from the one before with create_loadout and then edited. Stage the campaign by act, with a level or quest trigger for each change inside an act (the points where a skill, spirit or an ascendancy unlocks); stage the endgame by gear and progress (early maps, mid, late), not by level. get_progression_stages gives the acts, the zone levels of their permanent rewards and the resistance penalty for each.
+- Order of building: design the final tree first, in the last loadout. Then make each earlier stage and fill it only with nodes the later tree has (rank_nodes and allocate_node with within_loadout), so nothing is refunded on the way. An earlier stage can be created with empty=true and a position, or copied and then trimmed.
+- Items belong to the whole build and loadouts only point at them. set_runes and set_anoint give the active loadout its own copy when another loadout uses the item; any other change to a shared item should be a new add_item.
+- create_loadout takes the stage's level, enemy, resistance_penalty and quest reward choices in one call, and set_campaign_progress does the same for an existing loadout. Choices are per loadout: a copy keeps its source's.
 - Give every loadout its level (create_loadout level, or set_active_loadout level). The level is remembered and restored on each switch, and creating a loadout with a level also turns off the campaign rewards a character of that level cannot have yet; without this an early stage is credited with spirit, resistances and life from later acts. Set each stage's resistance penalty yourself. To add a stage between two others, create it with position or use move_loadout.
 - When filling an earlier stage, rank_nodes within_loadout with the next stage's name offers only nodes the later tree keeps, and allocate_node within_loadout reaches a node by the later tree's own route. Run check_progression after each batch of allocations, not only at the end.
 - Later trees should contain earlier ones; check_progression finds passives a later stage drops, and mark_respec_stage records a deliberate respec. Respecs cost the player gold, so say so.

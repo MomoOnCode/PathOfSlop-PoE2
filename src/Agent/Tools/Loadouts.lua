@@ -37,6 +37,27 @@ local function listLoadouts()
 	return loadouts
 end
 
+local stageParams = {
+	enemy = schema.string("Enemy the stage's numbers are measured against: None, Boss, Pinnacle or Uber."),
+	resistance_penalty = { type = { "integer", "string" }, description = "Resistance penalty for the stage, e.g. 0, -20, -60. get_progression_stages lists the settings." },
+	choices = { type = "object", description = "Quest rewards that are a choice, as option name -> chosen value, using the names and values that set_campaign_progress lists under choices." },
+}
+
+--- Applies the enemy, resistance penalty and quest reward choices given for a stage.
+local function applyStage(args)
+	if args.enemy ~= nil then
+		adapter.SetConfigOption("enemyIsBoss", args.enemy)
+	end
+	if args.resistance_penalty ~= nil then
+		adapter.SetConfigOption("resistancePenalty", tonumber(args.resistance_penalty) or args.resistance_penalty)
+	end
+	if type(args.choices) == "table" then
+		for option, value in pairs(args.choices) do
+			adapter.SetConfigOption(option, value)
+		end
+	end
+end
+
 --- Checks every stage against the one before it, in loadout order.
 local function checkProgression()
 	local loadouts = adapter.ListLoadouts()
@@ -96,6 +117,9 @@ register({
 		respec_reason = schema.string("Mark this stage as a planned respec, with the reason. Its tree may then drop nodes from the previous stage."),
 		level = schema.integer("Character level this stage is built for. Sets the level, remembers it for this loadout, and sets the campaign's permanent rewards to what a character of that level has collected."),
 		position = schema.integer("Where to put it in the stage order (1 is first). Default is the end."),
+		enemy = stageParams.enemy,
+		resistance_penalty = stageParams.resistance_penalty,
+		choices = stageParams.choices,
 	}, { "name" }),
 	handler = function(args)
 		return change(function()
@@ -117,6 +141,7 @@ register({
 				adapter.SetLevel(args.level)
 				campaign = adapter.SetCampaignProgress(args.level)
 			end
+			applyStage(args)
 			adapter.RecordStageLevel(name, args.level, true)
 			return { active = name, copiedFrom = source, level = adapter.GetStageLevel(name), campaign = campaign, assumptions = adapter.GetStageAssumptions(), points = adapter.GetPointBudget(), loadouts = listLoadouts() }
 		end)
@@ -237,11 +262,20 @@ register({
 
 register({
 	name = "set_campaign_progress",
-	description = "Set the campaign's permanent quest rewards (spirit, resistances, life and the like) in the active loadout's config to what a character of a given level has collected: rewards from zones at or below that level are turned on and later ones off. New builds start with every reward on, which overstates an early stage. Rewards that are a choice are listed for you to set. Quest passive points are not config options; check_build and the point budget count them by level.",
-	inputSchema = schema.input({ level = schema.integer("Character level. Default is the build's current level.") }),
+	description = "Set the campaign's permanent quest rewards (spirit, resistances, life and the like) in the active loadout's config to what a character of a given level has collected: rewards from zones at or below that level are turned on and later ones off. New builds start with every reward on, which overstates an early stage. Rewards that are a choice are listed; set them in the same call with choices, along with the stage's enemy and resistance_penalty. Quest passive points are not config options; check_build and the point budget count them by level.",
+	inputSchema = schema.input({
+		level = schema.integer("Character level. Default is the build's current level."),
+		enemy = stageParams.enemy,
+		resistance_penalty = stageParams.resistance_penalty,
+		choices = stageParams.choices,
+	}),
 	handler = function(args)
 		return change(function()
-			return adapter.SetCampaignProgress(args.level)
+			adapter.SetCampaignProgress(args.level)
+			applyStage(args)
+			local result = adapter.SetCampaignProgress(args.level)
+			result.assumptions = adapter.GetStageAssumptions()
+			return result
 		end)
 	end,
 })

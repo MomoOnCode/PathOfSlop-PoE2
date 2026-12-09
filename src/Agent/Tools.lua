@@ -83,19 +83,30 @@ function schema.list(description, items)
 end
 
 --- Sidebar stats that differ between two snapshots, as stat -> { before, after }.
-local function statChanges(before, after)
+local function statChanges(before, after, beforeRaw, afterRaw)
 	local changes = object()
 	local function rounded(value)
-		return value and math.floor(value * 100 + 0.5) / 100 or 0
+		return type(value) == "number" and math.floor(value * 100 + 0.5) / 100 or 0
 	end
-	for name, value in pairs(after) do
-		if rounded(before[name]) ~= rounded(value) then
-			changes[name] = { before = rounded(before[name]), after = rounded(value) }
+	-- The sidebar hides some stats at times (unreserved spirit with nothing reserved, say). A stat
+	-- missing from one side is read from the full output instead of being taken as 0.
+	local function side(shown, raw, name)
+		if shown[name] ~= nil then
+			return shown[name]
 		end
+		return raw and raw[name] or nil
 	end
-	for name, value in pairs(before) do
-		if after[name] == nil and rounded(value) ~= 0 then
-			changes[name] = { before = rounded(value), after = 0 }
+	local names = { }
+	for name in pairs(after) do
+		names[name] = true
+	end
+	for name in pairs(before) do
+		names[name] = true
+	end
+	for name in pairs(names) do
+		local was, is = rounded(side(before, beforeRaw, name)), rounded(side(after, afterRaw, name))
+		if was ~= is then
+			changes[name] = { before = was, after = is }
 		end
 	end
 	return changes
@@ -104,11 +115,12 @@ end
 --- Runs an edit, lets PoB recalculate over the next frames, then adds the sidebar stats that changed
 --- (and any warnings PoB shows) to the edit's result.
 local function change(edit)
-	local hadStats, before = pcall(adapter.SnapshotStats)
+	local hadStats, before, beforeRaw = pcall(adapter.SnapshotStats)
 	local result = edit() or { }
 	return Tools.defer(2, function()
 		adapter.EnsureCalculated()
-		result.statChanges = statChanges(hadStats and before or { }, adapter.SnapshotStats())
+		local after, afterRaw = adapter.SnapshotStats()
+		result.statChanges = statChanges(hadStats and before or { }, after, hadStats and beforeRaw or nil, afterRaw)
 		local warnings = adapter.GetWarnings()
 		if #warnings > 0 then
 			result.warnings = warnings

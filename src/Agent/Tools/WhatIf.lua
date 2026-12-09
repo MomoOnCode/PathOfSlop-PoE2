@@ -36,12 +36,13 @@ register({
 
 register({
 	name = "rank_nodes",
-	description = "Rank passive nodes by how much each would add to one stat, like the tree's node power heat map. The ranking and its point costs are only true for the tree as it is now: after any allocation, paths get shorter and values change, so rank again rather than working down an old list. For a skill PoB gives no DPS for (triggered skills, for example), rank by AverageDamage instead. Each unallocated node within max_distance points is costed together with the path to reach it, and results are sorted by gain per point. With allocated=true, ranks the nodes already taken by what removing each (and what depends on it) would lose, least valuable first, to find points worth moving. Takes a few seconds; the window pauses while it runs.",
+	description = "Rank passive nodes by how much each would add to one stat, like the tree's node power heat map. The ranking and its point costs are only true for the tree as it is now: after any allocation, paths get shorter and values change, so rank again rather than working down an old list. For a skill PoB gives no DPS for (triggered skills, for example), rank by AverageDamage instead. Each unallocated node within max_distance points is costed together with the path to reach it, and results are sorted by gain per point. With allocated=true, ranks the nodes already taken by what removing each (and what depends on it) would lose, least valuable first, to find points worth moving. Takes a few seconds; the window pauses while it runs. For a node more than one point away, gain counts every node on the way (via lists them, the node itself being the last point) and ownGainPercent is the node alone: a large gain with a small ownGainPercent comes from the path, often from an attribute node meeting a requirement. conditional=true marks nodes whose text has a condition (if, while, recently, within, per...) that the calculation may be counting in full: check the build really meets it. Ascendancy nodes are marked pointType ascendancy and cost ascendancy points, not passive points.",
 	inputSchema = schema.input({
 		stat = statParam,
 		max_distance = schema.integer("Furthest node to consider, in points needed to reach it. Default 3, at most 10. Larger is slower."),
 		type = schema.string("Only this kind of node.", { "Normal", "Notable", "Keystone", "Attribute", "Socket" }),
 		allocated = schema.boolean("Rank allocated nodes by what they are worth instead."),
+		brief = schema.boolean("Leave out each node's stat lines, for a much shorter result."),
 		within_loadout = schema.string("Only nodes that a named loadout's tree has, reached through nodes it has. Use the next stage's name when filling an earlier stage, so nothing picked has to be refunded later."),
 		limit = schema.integer("How many to return. Default 15."),
 	}),
@@ -53,6 +54,7 @@ register({
 			type = args.type,
 			allocated = args.allocated,
 			withinLoadout = args.within_loadout,
+			brief = args.brief,
 			limit = args.limit,
 		})
 	end,
@@ -66,7 +68,7 @@ register({
 		stat = statParam,
 		replace = schema.string("Name of a gem in the group to leave out while testing."),
 		lineage = schema.boolean("Include lineage supports. Default true."),
-		max_tier = schema.integer("Highest support gem tier to include. Higher tiers unlock later in the campaign, so set this for an early stage."),
+		max_tier = schema.integer("Highest support gem tier to include. Higher tiers unlock later in the campaign, so set this for an early stage. Lineage supports are left out too unless lineage is true."),
 		limit = schema.integer("How many to return. Default 15."),
 	}, { "group" }),
 	readOnly = true,
