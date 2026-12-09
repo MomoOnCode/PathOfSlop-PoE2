@@ -43,12 +43,25 @@ register({
 		attribute = attributeParam,
 		attributes = schema.list("Choice for each attribute node on the path, nearest to the current tree first, when they should differ. The last one repeats for any further nodes.", { type = "string", enum = { "Strength", "Dexterity", "Intelligence" } }),
 		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
+		within_loadout = schema.string("Name of a later stage's loadout. The node is then reached by the route that loadout's tree takes, and each node gets the kind (ordinary or weapon set) it has there, so nothing has to be refunded later. Without it the shortest route is used, which may leave the later tree."),
 	}, { "node" }),
 	handler = function(args)
 		return change(function()
-			local added = adapter.AllocateNode(args.node, { attribute = args.attribute, attributes = args.attributes, weaponSet = args.weapon_set })
+			local added, converted
+			if args.within_loadout then
+				added = adapter.AllocateWithinLoadout(args.node, args.within_loadout, { attribute = args.attribute })
+			else
+				added, converted = adapter.AllocateNode(args.node, { attribute = args.attribute, attributes = args.attributes, weaponSet = args.weapon_set })
+			end
 			local result = adapter.GetPointBudget()
 			result.allocated = added
+			if converted and #converted > 0 then
+				result.changedKind = converted
+				result.changedKindNote = "The route passed through nodes of another kind, and Path of Building changed them as listed."
+			end
+			if result.passivePointsLeft < 0 then
+				result.overspent = "This spends " .. (-result.passivePointsLeft) .. " more passive point(s) than a level " .. result.level .. " character has. Undo it, or raise the level if the stage is later than that."
+			end
 			return result
 		end)
 	end,

@@ -175,7 +175,22 @@ end
 
 --- Runs a tool. Returns true and its result table, or false and an error message.
 function Tools.Call(name, args)
-	local ok, result = pcall(registry[name].handler, type(args) == "table" and args or { })
+	args = type(args) == "table" and args or { }
+	-- An argument the tool does not have would otherwise be dropped without a word
+	local properties = registry[name].inputSchema and registry[name].inputSchema.properties
+	if type(properties) == "table" then
+		for key in pairs(args) do
+			if properties[key] == nil then
+				local known = { }
+				for property in pairs(properties) do
+					known[#known + 1] = property
+				end
+				table.sort(known)
+				return false, name .. " has no argument '" .. tostring(key) .. "'. Its arguments are: " .. (#known > 0 and table.concat(known, ", ") or "none")
+			end
+		end
+	end
+	local ok, result = pcall(registry[name].handler, args)
 	if not ok then
 		return false, tostring(result)
 	end

@@ -128,6 +128,16 @@ function Adapter.SnapshotStats()
 	for _, entry in ipairs(Adapter.GetSidebarStats("player")) do
 		snapshot[entry.stat] = entry.value
 	end
+	-- A minion skill's numbers are the minion's, not the player's
+	local build = Adapter.GetBuild()
+	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.minion then
+		local ok, stats = pcall(Adapter.GetSidebarStats, "minion")
+		if ok then
+			for _, entry in ipairs(stats) do
+				snapshot["Minion." .. entry.stat] = entry.value
+			end
+		end
+	end
 	return snapshot
 end
 
@@ -734,7 +744,7 @@ function Adapter.SearchNodes(query, options)
 			and (not wantType or nodeType == wantType)
 			and (options.allocated == nil or (node.alloc and true or false) == options.allocated)
 			and (options.allAscendancies or not isOtherAscendancy(spec, node)) then
-			local text = (node.dn .. "\n" .. table.concat(node.sd or { }, "\n")):lower()
+			local text = (node.dn .. "\n" .. (node.ascendancyName or "") .. "\n" .. table.concat(node.sd or { }, "\n")):lower()
 			local matched = true
 			for _, word in ipairs(words) do
 				if not text:find(word, 1, true) then
@@ -803,6 +813,10 @@ function Adapter.AllocateNode(idOrName, options)
 		before[id] = true
 	end
 	local nodeId, nodeName = node.id, node.dn
+	local modesBefore = { }
+	for id, allocNode in pairs(spec.allocNodes) do
+		modesBefore[id] = allocNode.allocMode or 0
+	end
 	local previousMode = spec.allocMode
 	spec.allocMode = weaponSet
 	if node.isAttribute then
@@ -849,9 +863,16 @@ function Adapter.AllocateNode(idOrName, options)
 	if #added == 0 then
 		error("Path of Building refused to allocate " .. nodeName .. " (no valid path in this weapon set mode)", 0)
 	end
+	local converted = { }
+	for id, mode in pairs(modesBefore) do
+		local allocNode = spec.allocNodes[id]
+		if allocNode and (allocNode.allocMode or 0) ~= mode then
+			converted[#converted + 1] = { id = id, name = allocNode.dn, was = mode == 0 and "ordinary" or ("weapon set " .. mode), becomes = (allocNode.allocMode or 0) == 0 and "ordinary" or ("weapon set " .. allocNode.allocMode) }
+		end
+	end
 	spec:AddUndoState()
 	build.buildFlag = true
-	return added
+	return added, converted
 end
 
 --- Deallocates a node and everything that only connects to the tree through it.
@@ -1101,6 +1122,9 @@ function Adapter.SetGem(groupNumber, gemIndex, change)
 		if not gemInstance then
 			error("No gem " .. tostring(gemIndex) .. " in that group. It has " .. #group.gemList, 0)
 		end
+		if gemIndex == 1 and group.source and (change.name or change.level ~= nil or change.quality ~= nil or change.count ~= nil) then
+			error("Group " .. tostring(groupNumber) .. " (" .. Adapter.Plain(group.displayLabel or group.label or "") .. ") is granted by an item or passive: its skill and level come from there and cannot be edited. Group numbers can shift when items change, so check list_skills", 0)
+		end
 		if change.name and change.name ~= "" then
 			gemInstance = makeGem(build, { name = change.name, level = change.level, quality = change.quality or gemInstance.quality, enabled = gemInstance.enabled, count = gemInstance.count })
 			group.gemList[gemIndex] = gemInstance
@@ -1342,6 +1366,11 @@ function Adapter.AddItem(text, options)
 	end
 	itemsTab:CopyAnointsAndAugments(item, main.migrateAugments, false)
 	item:NormaliseQuality()
+	-- PoB raises low quality to its default (20%); keep what the text says, and none if it says nothing
+	if item.base and item.base.quality and not item.uniqueID then
+		local stated = tostring(text):match("Quality[^:\n]*:%s*%+?(%d+)")
+		item.quality = tonumber(stated) or 0
+	end
 	item:BuildModList()
 	local slot
 	if options.equip ~= false then
@@ -1498,7 +1527,10 @@ function Adapter.SetConfigOption(name, value)
 	elseif varData.type == "list" then
 		local matched
 		for _, choice in ipairs(varData.list) do
-			if choice.val == value or tostring(choice.val):lower() == tostring(value):lower() or Adapter.Plain(choice.label or ""):lower() == tostring(value):lower() then
+			local function squash(text)
+				return (Adapter.Plain(tostring(text)):gsub("%s+", " "):lower())
+			end
+			if choice.val == value or squash(choice.val) == squash(value) or squash(choice.label or "") == squash(value) then
 				matched = choice
 				break
 			end
@@ -2324,7 +2356,8 @@ function Adapter.RankSupports(index, options)
 	for _, gemData in pairs(build.data.gems) do
 		local effect = gemData.grantedEffect
 		if effect and effect.support and not effect.legacy and not effect.fromItem and not effect.fromTree
-			and not inGroup[gemData.name] and (options.lineage ~= false or not effect.isLineage) then
+			and not inGroup[gemData.name] and (options.lineage ~= false or not effect.isLineage)
+			and (not tonumber(options.maxTier) or (tonumber(gemData.Tier) or 0) <= tonumber(options.maxTier)) then
 			for _, activeSkill in ipairs(group.displaySkillList) do
 				if calcLib.canGrantedEffectSupportActiveSkill(effect, activeSkill) then
 					candidates[#candidates + 1] = gemData
@@ -2450,7 +2483,23 @@ function Adapter.CheckBuild()
 		return isFinite(value) and value or 0
 	end
 
-	-- Resistances
+	-- Resistances. Below the cap is a problem at the endgame penalty, and only a note before it.
+	local campaignStage = false
+	do
+		local hardest
+		for _, varData in ipairs(configVars()) do
+			if varData.var == "resistancePenalty" then
+				for _, choice in ipairs(varData.list) do
+					local value = tonumber(choice.val)
+					if value and (not hardest or value < hardest) then
+						hardest = value
+					end
+				end
+			end
+		end
+		local chosen = tonumber(build.configTab.input.resistancePenalty)
+		campaignStage = chosen ~= nil and hardest ~= nil and chosen > hardest
+	end
 	local resists = { }
 	for _, element in ipairs(RESIST_TYPES) do
 		local value, missing = number(element .. "Resist"), number("Missing" .. element .. "Resist")
@@ -2460,7 +2509,11 @@ function Adapter.CheckBuild()
 			if element == "Chaos" then
 				note("Chaos resistance is %d%% (cap %d%%)", value, cap)
 			else
-				problem("%s resistance is %d%%, below the %d%% cap", element, value, cap)
+				if campaignStage then
+					note("%s resistance is %d%%, below the %d%% cap (a campaign stage: aim to close this by the end of the campaign)", element, value, cap)
+				else
+					problem("%s resistance is %d%%, below the %d%% cap", element, value, cap)
+				end
 			end
 		end
 	end
@@ -2563,6 +2616,16 @@ function Adapter.CheckBuild()
 	for index, group in ipairs(build.skillsTab.socketGroupList) do
 		if group.includeInFullDPS and group.enabled then
 			fullDps[#fullDps + 1] = { group = index, label = Adapter.Plain(group.displayLabel or group.label or ""), count = group.groupCount or 1 }
+		end
+	end
+	if #fullDps == 0 then
+		note("No skill group is included in Full DPS, so Full DPS reads 0. Include the main damage skill with set_skill_group include_in_full_dps")
+	end
+	for _, slot in pairs(build.itemsTab.slots) do
+		local item = slot.selItemId and build.itemsTab.items[slot.selItemId]
+		local needs = item and item.requirements and tonumber(item.requirements.level)
+		if needs and needs > build.characterLevel and not slot.inactive then
+			problem("%s in %s needs level %d but the character is level %d", Adapter.Plain(item.name), slot.slotName, needs, build.characterLevel)
 		end
 	end
 	local assumptions = {
@@ -3554,6 +3617,15 @@ function Adapter.SetSkillOptions(groupNumber, options)
 		if not stages or stages < 0 then
 			error("stages must be a number", 0)
 		end
+		local part = effect.parts and effect.parts[src.skillPart or 1]
+		local flags = activeSkill.activeEffect.statSet and activeSkill.activeEffect.statSet.skillFlags or { }
+		if not ((part and part.stages) or flags.multiStage) then
+			error(effect.name .. " has no stages to set", 0)
+		end
+		local most = activeSkill.skillData.stagesMax or (part and part.stagesMax)
+		if most and stages > most then
+			error(effect.name .. " has at most " .. tostring(most) .. " stages", 0)
+		end
 		src.skillStageCount = stages
 		src.skillStageCountCalcs = stages
 	end
@@ -3853,6 +3925,114 @@ function Adapter.RecordStageLevel(name, level, force)
 	if force or #build.treeTab.specList > 1 or next(Adapter.ReadStageMarks(LEVEL_PREFIX)) then
 		Adapter.WriteStageMark(LEVEL_PREFIX, name, math.floor(tonumber(level) or build.characterLevel))
 	end
+end
+
+-- Staged allocation -------------------------------------------------------------------------
+
+--- Allocates a node by the route a named loadout's tree takes to it, giving each node the kind
+--- (ordinary or weapon set) it has there, so the result stays inside that later tree.
+function Adapter.AllocateWithinLoadout(idOrName, loadoutName, options)
+	local build = Adapter.GetBuild()
+	local spec = build.spec
+	options = options or { }
+	local target = Adapter.FindNode(idOrName)
+	local laterSpec = build.treeTab.specList[findSet(build, "tree", loadoutName)]
+	if laterSpec == spec then
+		error("within_loadout must name a different loadout from the active one", 0)
+	end
+	local later = laterSpec.allocNodes
+	if target.alloc then
+		error(target.dn .. " is already allocated", 0)
+	elseif not later[target.id] then
+		error(target.dn .. " is not in the tree of '" .. tostring(loadoutName) .. "'", 0)
+	end
+	-- Breadth-first from the target, through nodes the later tree has, to the current tree
+	local cameFrom, queue, head, root = { [target.id] = false }, { target }, 1, nil
+	while queue[head] and not root do
+		local node = queue[head]
+		head = head + 1
+		for _, other in ipairs(node.linked) do
+			if cameFrom[other.id] == nil and later[other.id] and other.type ~= "Mastery" then
+				cameFrom[other.id] = node
+				if other.alloc then
+					root = other
+					break
+				end
+				queue[#queue + 1] = other
+			end
+		end
+	end
+	if not root then
+		error(target.dn .. " cannot be reached from the current tree through nodes that '" .. tostring(loadoutName) .. "' has", 0)
+	end
+	if options.attribute then
+		local index = ATTRIBUTES[tostring(options.attribute):lower()]
+		if not index then
+			error("attribute must be Strength, Dexterity or Intelligence", 0)
+		end
+		spec.attributeIndex = index
+	end
+	local added = { }
+	local previousMode = spec.allocMode
+	local step = cameFrom[root.id]
+	while step do
+		local laterNode = later[step.id]
+		spec.allocMode = laterNode.allocMode or 0
+		local node = spec.nodes[step.id]
+		if node.isAttribute then
+			spec:SwitchAttributeNode(node.id, spec.attributeIndex or 1)
+			node = spec.nodes[step.id]
+		end
+		if not node.path then
+			spec.allocMode = previousMode
+			error("Stopped at " .. node.dn .. ": it cannot be allocated from here", 0)
+		end
+		spec:AllocNode(node)
+		spec:BuildAllDependsAndPaths()
+		local entry = describeNode(spec.nodes[step.id], false)
+		entry.pointsToReach, entry.reachable = nil, nil
+		added[#added + 1] = entry
+		step = cameFrom[step.id]
+	end
+	spec.allocMode = previousMode
+	spec:AddUndoState()
+	build.buildFlag = true
+	return added
+end
+
+--- Nodes both trees have but as different kinds of point (ordinary in one, weapon set in the
+--- other). Changing a node's kind means refunding it.
+function Adapter.CompareLoadoutNodeKinds(parentName, childName)
+	local build = Adapter.GetBuild()
+	local parentSpec = build.treeTab.specList[findSet(build, "tree", parentName)]
+	local childSpec = build.treeTab.specList[findSet(build, "tree", childName)]
+	local names = { [0] = "ordinary", [1] = "weapon set 1", [2] = "weapon set 2" }
+	local changed = { }
+	for id, node in pairs(allocatedNodes(parentSpec)) do
+		local other = childSpec.allocNodes[id]
+		if other and (node.allocMode or 0) ~= (other.allocMode or 0) then
+			changed[#changed + 1] = { id = id, name = node.dn, was = names[node.allocMode or 0], becomes = names[other.allocMode or 0] }
+		end
+	end
+	table.sort(changed, function(a, b)
+		return a.id < b.id
+	end)
+	return changed
+end
+
+--- The enemy and resistance penalty the active config set uses.
+function Adapter.GetStageAssumptions()
+	local configTab = Adapter.GetBuild().configTab
+	local out = { }
+	for _, option in ipairs(Adapter.ListConfigOptions()) do
+		if option.name == "enemyIsBoss" then
+			out.enemy = option.value
+		elseif option.name == "resistancePenalty" then
+			out.resistancePenalty = option.value
+		end
+	end
+	out.note = "Copied loadouts keep the enemy and resistance penalty of the loadout they came from, and a new build starts on the hardest of both. Set them for this stage with set_config_option enemyIsBoss and resistancePenalty."
+	return out
 end
 
 return Adapter

@@ -296,6 +296,32 @@ describe("TestAgent", function()
 		callExpectingError("deallocate_node", { node = "No Such Node", dry_run = true })
 	end)
 
+	it("rejects unknown arguments and follows a later tree", function()
+		callExpectingError("list_config_options", { search = "resist" })
+		call("new_build", { force = true })
+		call("set_class", { class = "Monk" })
+		call("set_level", { level = 20 })
+		local near = call("search_nodes", { query = "", type = "notable", limit = 40 }).nodes
+		local target
+		for _, node in ipairs(near) do
+			if not node.allocated and node.reachable and (node.pointsToReach or 0) >= 3 and (node.pointsToReach or 0) <= 6 then
+				target = node
+				break
+			end
+		end
+		assert.is_table(target)
+		local over = call("create_loadout", { name = "Later", level = 30 })
+		assert.is_table(over.assumptions)
+		local allocated = call("allocate_node", { node = tostring(target.id) })
+		assert.are.equals(target.pointsToReach, #allocated.allocated)
+		call("set_active_loadout", { name = "Default" })
+		local followed = call("allocate_node", { node = tostring(target.id), within_loadout = "Later" })
+		assert.are.equals(target.pointsToReach, #followed.allocated)
+		assert.is_true(call("check_progression").ok)
+		call("set_level", { level = 2 })
+		assert.is_string(call("allocate_node", { node = tostring(call("search_nodes", { query = "", allocated = false, limit = 5 }).nodes[1].id) }).overspent)
+	end)
+
 	it("compares the open build with another build", function()
 		call("set_class", { class = "Monk" })
 		call("set_level", { level = 50 })

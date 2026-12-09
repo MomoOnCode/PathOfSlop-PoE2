@@ -66,6 +66,7 @@ register({
 		stat = statParam,
 		replace = schema.string("Name of a gem in the group to leave out while testing."),
 		lineage = schema.boolean("Include lineage supports. Default true."),
+		max_tier = schema.integer("Highest support gem tier to include. Higher tiers unlock later in the campaign, so set this for an early stage."),
 		limit = schema.integer("How many to return. Default 15."),
 	}, { "group" }),
 	readOnly = true,
@@ -74,6 +75,7 @@ register({
 			stat = args.stat,
 			replace = args.replace,
 			lineage = args.lineage,
+			maxTier = args.max_tier,
 			limit = args.limit,
 		})
 	end,

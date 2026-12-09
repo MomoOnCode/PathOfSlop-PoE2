@@ -53,9 +53,17 @@ local function checkProgression()
 				stage.respecStage = true
 				stage.respecReason = respecStages[loadout.name]
 				stage.nodesRefunded = #missing
-			elseif #missing > 0 then
-				stage.missingFromPrevious = missing
-				problems = problems + 1
+			else
+				local changedKind = adapter.CompareLoadoutNodeKinds(previous, loadout.name)
+				if #missing > 0 then
+					stage.missingFromPrevious = missing
+				end
+				if #changedKind > 0 then
+					stage.changedKind = changedKind
+				end
+				if #missing > 0 or #changedKind > 0 then
+					problems = problems + 1
+				end
 			end
 		end
 		stages[index] = stage
@@ -63,7 +71,7 @@ local function checkProgression()
 	return {
 		ok = problems == 0,
 		summary = problems == 0 and "Every stage's tree contains the previous stage's tree, apart from marked respec stages."
-			or (problems .. " stage(s) drop nodes that the previous stage had, which costs respec points. Re-allocate them, or mark the stage with mark_respec_stage."),
+			or (problems .. " stage(s) drop nodes that the previous stage had, or hold them as a different kind of point (ordinary against weapon set), which costs respec points. Fix the earlier or later tree, or mark the stage with mark_respec_stage."),
 		stages = stages,
 	}
 end
@@ -110,7 +118,7 @@ register({
 				campaign = adapter.SetCampaignProgress(args.level)
 			end
 			adapter.RecordStageLevel(name, args.level, true)
-			return { active = name, copiedFrom = source, level = adapter.GetStageLevel(name), campaign = campaign, points = adapter.GetPointBudget(), loadouts = listLoadouts() }
+			return { active = name, copiedFrom = source, level = adapter.GetStageLevel(name), campaign = campaign, assumptions = adapter.GetStageAssumptions(), points = adapter.GetPointBudget(), loadouts = listLoadouts() }
 		end)
 	end,
 })

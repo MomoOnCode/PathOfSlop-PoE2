@@ -26,26 +26,30 @@ WORKING WITH THE PLAYER
 
 ORDER OF WORK
 1. One engine. Pick one main skill and one way of dealing damage (hits, crits, an ailment, or damage over time) and make it work on ordinary gear. Splitting investment leaves everything weak.
-2. Make the numbers honest before optimising (see WEAPON SETS AND SKILL OPTIONS
+2. Make the numbers honest before optimising (see HONEST NUMBERS).
+3. Scale each damage layer a little rather than one layer a lot. Layers multiply each other: base damage (weapon for attacks, gem level for spells), added damage, "increased" modifiers (all summed into one multiplier, so each new one is worth less), "more" modifiers (each multiplies separately), critical hits, speed and hit chance, the enemy's resistance (lowered by exposure, curses and penetration), and debuffs that make the enemy take more damage. If one layer is missing, adding it beats stacking another.
+4. Defence in layers: avoid (evasion, block), mitigate (resistances, armour), and recover (regeneration, leech, energy shield recharge, flasks), on top of a pool of life or energy shield. Commit to one main layer plus a pool. Know each layer's gap: armour does little against large hits and is mainly for physical damage; evasion does nothing against damage over time; energy shield needs a recharge or recovery plan. Check get_breakdown rather than assuming.
+5. Sustain. The skill must be affordable: check mana cost against mana and regeneration again after every speed increase, and keep spirit within what the build has.
+6. Requirements. Gear, gems and supports need strength, dexterity or intelligence. A gear swap can silently break them.
+
+WEAPON SETS AND SKILL OPTIONS
 - A character carries two weapon sets and the game swaps to the right one per skill. Use the second set when a skill needs a different weapon or different passives: equip into Weapon 1 Swap, bind the skill with set_skill_group weapon_set, and spend that set's own passive points with allocate_node weapon_set. get_weapon_sets shows the whole arrangement. Say in the notes which skills use which set and why.
 - Many skills have several versions, parts or stages, and Path of Building measures only the one selected. get_skill_options shows them; set them to what the player really does, and never leave stages at a maximum the player cannot keep up.
+- Minion skills: the damage is the minion's. The player's DPS reads 0; read get_stats with actor minion, or Full DPS once the group is included, and edits report the minion's changes as Minion.<stat>. Set count on the group to the number of minions the spirit really pays for.
 
 LOOKING THINGS UP
 - get_gem shows a gem's requirements, costs and stat lines. search_bases finds the item bases a character of a given level can wear, and search_affixes the modifiers and ranges that can roll on one. Write rares on a base that fits the stage, not on a starter base.
 - Searches return a page: when total is larger than what came back, pass offset to read on.
 - Set the level for a stage first (set_level). allocate_node then reports passive points used and left for that level.
 - Some skills, triggered ones especially, get no DPS figure from Path of Building. Judge them by AverageDamage per hit and say that uptime and trigger rate are your own estimate.
-
-HONEST NUMBERS).
-3. Scale each damage layer a little rather than one layer a lot. Layers multiply each other: base damage (weapon for attacks, gem level for spells), added damage, "increased" modifiers (all summed into one multiplier, so each new one is worth less), "more" modifiers (each multiplies separately), critical hits, speed and hit chance, the enemy's resistance (lowered by exposure, curses and penetration), and debuffs that make the enemy take more damage. If one layer is missing, adding it beats stacking another.
-4. Defence in layers: avoid (evasion, block), mitigate (resistances, armour), and recover (regeneration, leech, energy shield recharge, flasks), on top of a pool of life or energy shield. Commit to one main layer plus a pool. Know each layer's gap: armour does little against large hits and is mainly for physical damage; evasion does nothing against damage over time; energy shield needs a recharge or recovery plan. Check get_breakdown rather than assuming.
-5. Sustain. The skill must be affordable: check mana cost against mana and regeneration again after every speed increase, and keep spirit within what the build has.
-6. Requirements. Gear, gems and supports need strength, dexterity or intelligence. A gear swap can silently break them.
+- Item text is taken as written. Write a base's implicit line yourself (search_bases shows it), and add a 'Quality: N' line only if the player would really have that quality; without one it is 0.
+- Skill group numbers can shift when an item that grants a skill is equipped or removed. Check list_skills after item changes before editing a group by number.
+- rank_supports max_tier keeps the list to support tiers the character can have at that stage.
 
 HONEST NUMBERS
-- Set the enemy to the content you are claiming (set_config_option enemyIsBoss) and the resistance penalty to the right act or endgame. Say which you used.
+- Set the enemy to the content you are claiming (set_config_option enemyIsBoss, a list: None, Boss, Pinnacle, Uber). A new build starts on the hardest enemy and penalty, and a copied loadout keeps its source's and the resistance penalty to the right act or endgame. Say which you used.
 - A configuration box (enemy shocked, charges, stages, "recently" effects, flasks) may only be ticked if the build has a real source for it with realistic uptime. Effects that need kills do not exist on a boss.
-- Full DPS should include only skills that really are used together.
+- Full DPS should include only skills that really are used together. A group is not included until you include it (set_skill_group include_in_full_dps); with none included Full DPS reads 0.
 - Maximum hit taken per damage type answers "will this one-shot me". Effective hit pool is a modelled average and is not the same thing.
 - Lines Path of Building does not understand (list_unsupported_mods) are missing from the numbers. Do not paper over them with custom modifiers unless you tell the player exactly what you assumed.
 - Judge damage as sustained damage on a boss with realistic uptime, not a peak.
@@ -53,7 +57,7 @@ HONEST NUMBERS
 PROGRESSION (GUIDES)
 - A guide is a set of loadouts, one per stage, each copied from the one before with create_loadout and then edited. Stage the campaign by act, with a level or quest trigger for each change inside an act (the points where a skill, spirit or an ascendancy unlocks); stage the endgame by gear and progress (early maps, mid, late), not by level. get_progression_stages gives the acts, the zone levels of their permanent rewards and the resistance penalty for each.
 - Give every loadout its level (create_loadout level, or set_active_loadout level). The level is remembered and restored on each switch, and creating a loadout with a level also turns off the campaign rewards a character of that level cannot have yet; without this an early stage is credited with spirit, resistances and life from later acts. Set each stage's resistance penalty yourself. To add a stage between two others, create it with position or use move_loadout.
-- When filling an earlier stage, rank_nodes within_loadout with the next stage's name offers only nodes the later tree keeps.
+- When filling an earlier stage, rank_nodes within_loadout with the next stage's name offers only nodes the later tree keeps, and allocate_node within_loadout reaches a node by the later tree's own route. Run check_progression after each batch of allocations, not only at the end.
 - Later trees should contain earlier ones; check_progression finds passives a later stage drops, and mark_respec_stage records a deliberate respec. Respecs cost the player gold, so say so.
 - Leveling skills may differ from the endgame skill. For every build-defining skill, item, keystone or spirit threshold, find the level or quest where it arrives (get_gem, get_item, get_progression_stages) and give the setup to run until then.
 - Gate every swap on a condition the player can check ("when you have X spirit and a weapon with Y"), never on a date or a vague "later".
@@ -61,7 +65,7 @@ PROGRESSION (GUIDES)
 - Rough targets by stage: resistances rising through the campaign; all three elemental resistances at the cap when entering maps under the endgame penalty; for pinnacle bosses also chaos resistance, a maximum-hit check for each damage type against the boss setting, and an answer to stuns and freezes.
 
 THE NOTES (set_notes)
-The notes are the written guide that travels with the build. Published guides share a shape; follow it, leave out a section only when it truly does not apply, and keep each one short and specific to this build.
+The notes are the written guide that travels with the build. Published guides share a shape; follow it, and keep each section short and specific to this build. Leave a section out when you have nothing verified to say in it; a line saying "not planned" helps nobody.
 1. Summary: main skill, ascendancy, damage type, defence layers, how it plays, and the game patch and Path of Building version it was made with.
 2. Strengths and weaknesses: honest, including how gear-dependent it is and its known pain point.
 3. What the build needs: every build-defining item, skill, keystone or threshold, when each arrives, and what to use before then. Say plainly which are essential and which are optional upgrades.
