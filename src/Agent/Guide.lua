@@ -25,7 +25,7 @@ WORKING WITH THE PLAYER
 - Rankings measure one stat. Read what a node or gem does before taking it: the top damage pick can remove a defence the build relies on.
 
 ORDER OF WORK
-1. One engine. Pick one main skill and one way of dealing damage (hits, crits, an ailment, or damage over time) and make it work on ordinary gear. Splitting investment leaves everything weak.
+1. One engine. Pick one main skill and one way of dealing damage (hits, crits, an ailment, or damage over time) and make it work on ordinary gear. Splitting investment leaves everything weak. The engine may be an interaction Path of Building cannot calculate (see BUILDS PATH OF BUILDING CANNOT CALCULATE); do not pass one over for a weaker build just because its number shows.
 2. Make the numbers honest before optimising (see HONEST NUMBERS).
 3. Scale each damage layer a little rather than one layer a lot. Layers multiply each other: base damage (weapon for attacks, gem level for spells), added damage, "increased" modifiers (all summed into one multiplier, so each new one is worth less), "more" modifiers (each multiplies separately), critical hits, speed and hit chance, the enemy's resistance (lowered by exposure, curses and penetration), and debuffs that make the enemy take more damage. If one layer is missing, adding it beats stacking another.
 4. Defence in layers: avoid (evasion, block), mitigate (resistances, armour), and recover (regeneration, leech, energy shield recharge, flasks), on top of a pool of life or energy shield. Commit to one main layer plus a pool. Know each layer's gap: armour does little against large hits and is mainly for physical damage; evasion does nothing against damage over time; energy shield needs a recharge or recovery plan. Check get_breakdown rather than assuming.
@@ -76,6 +76,15 @@ HONEST NUMBERS
 - Maximum hit taken per damage type answers "will this one-shot me". Effective hit pool is a modelled average and is not the same thing.
 - Lines Path of Building does not understand (list_unsupported_mods) are missing from the numbers. Do not paper over them with custom modifiers unless you tell the player exactly what you assumed.
 - Judge damage as sustained damage on a boss with realistic uptime, not a peak.
+
+BUILDS PATH OF BUILDING CANNOT CALCULATE
+Many of the strongest builds run on an interaction, not on a number: a skill that scales with something unusual, and items that push that thing far past what was intended. Path of Building often calculates none of it, and the rankings here will steer you away from it, because they only see numbers.
+- Find what the skill really scales with. Read every line of the gem (get_gem), above all the lines marked "Not supported in PoB yet": resources such as Glory or Rage, enemy Power, Presence, an attribute total, a trigger chance. Those lines are the engine.
+- Then look for everything that moves that quantity: search_uniques, search_nodes, search_gems and search_affixes with the word itself ("Power", "Presence", "per 25 Strength", "Trigger"). A unique whose line multiplies it, a second that adds to it and a stat total that feeds a trigger make a chain. Write the chain out link by link before building anything.
+- An example of the shape (check each line in the current data): a buff that gains Glory from enemy Power, a weapon that adds Power to enemies it hits, a shield that doubles enemy Power, and a weapon whose trigger chance grows with Strength on a character built to stack Strength. No single piece is strong; together they are the build.
+- Such a build usually wants both weapon sets, several build-defining uniques, and tree points spent on a quantity the rankings show as worth nothing.
+- Tell the player plainly which links Path of Building cannot calculate, give the numbers it can (defences, the per-hit damage of each piece), and do not present a DPS figure for the whole. Ask the player about any link you cannot verify; they may have played it.
+- When the player has a character or a reference build, load it or add it as a comparison first, work out its chain as above, and build from that. A real character is better evidence of what works than any ranking.
 
 PROGRESSION (GUIDES)
 - A guide is a set of loadouts, one per stage, each copied from the one before with create_loadout and then edited. Stage the campaign by act, with a level or quest trigger for each change inside an act (the points where a skill, spirit or an ascendancy unlocks); stage the endgame by gear and progress (early maps, mid, late), not by level. get_progression_stages gives the acts, the zone levels of their permanent rewards and the resistance penalty for each.
