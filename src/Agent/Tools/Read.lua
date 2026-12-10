@@ -99,3 +99,29 @@ register({
 		return { guide = LoadModule("Agent/Guide") }
 	end,
 })
+
+register({
+	name = "get_interaction_examples",
+	description = "Worked examples of builds that run on an interaction instead of a number: a list of general moves (remove a limit, raise a quantity the game expects to be fixed, turn a curse into a source of hits, let something else do the hitting, close the loop), and real builds written out link by link with the game text behind each link and the search that finds it. Read it before designing any build whose main skill has lines Path of Building cannot calculate, or when the player asks for something unusual. With no arguments it returns the moves and the names of the examples; give chain to read one in full.",
+	inputSchema = schema.input({
+		chain = schema.string("Name, or part of the name, of one example to read in full."),
+	}),
+	readOnly = true,
+	handler = function(args)
+		local library = LoadModule("Agent/Chains")
+		if type(args.chain) == "string" and args.chain ~= "" then
+			local wanted = args.chain:lower()
+			for _, chain in ipairs(library.chains) do
+				if chain.name:lower():find(wanted, 1, true) then
+					return { howToUse = library.howToUse, chain = chain }
+				end
+			end
+			error("No example named '" .. args.chain .. "'. Call with no arguments to list them", 0)
+		end
+		local names = { }
+		for index, chain in ipairs(library.chains) do
+			names[index] = { name = chain.name, class = chain.class, idea = chain.idea }
+		end
+		return { howToUse = library.howToUse, moves = library.moves, examples = names }
+	end,
+})
