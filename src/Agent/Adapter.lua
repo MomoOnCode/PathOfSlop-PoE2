@@ -3969,7 +3969,7 @@ local function isNoteMark(line)
 end
 
 --- Replaces the notes but carries over the loadout tools' own lines when the new text lacks them.
-function Adapter.SetNotesKeepingMarks(text)
+function Adapter.SetNotesKeepingMarks(text, format)
 	text = tostring(text or "")
 	local present = { }
 	for line in (text .. "\n"):gmatch("(.-)\r?\n") do
@@ -3983,6 +3983,9 @@ function Adapter.SetNotesKeepingMarks(text)
 	end
 	if #kept > 0 then
 		text = text:gsub("%s+$", "") .. "\n\n" .. table.concat(kept, "\n")
+	end
+	if format then
+		text = Adapter.FormatNotes(text)
 	end
 	Adapter.SetNotes(text)
 	return text, #kept
@@ -4783,6 +4786,8 @@ end
 
 local NOTE_WIDTH = 88
 local NOTE_HEADING, NOTE_SUBHEADING, NOTE_TEXT = "^xE8B84A", "^x8FC7E8", "^7"
+local NOTE_TITLE, NOTE_LABEL = "^xFF9A4D", "^xD8C9A0"
+local NOTE_MARKS_CAPTION = "^x707070--- kept by the build tools: leave these lines as they are ---"
 
 local function stripNoteColours(text)
 	return (tostring(text):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""))
@@ -4792,6 +4797,9 @@ end
 local function noteSource(text)
 	local lines = { }
 	for line in (tostring(text):gsub("\r", "") .. "\n"):gmatch("(.-)\n") do
+		if line == NOTE_MARKS_CAPTION then
+			line = ""
+		end
 		local heading = line:match("^%^xE8B84A=== (.-) ===")
 		local subheading = line:match("^%^x8FC7E8(.-)%^7$")
 		lines[#lines + 1] = heading and ("# " .. heading) or subheading and ("## " .. subheading) or line
@@ -4818,16 +4826,18 @@ local function wrapNoteLine(line)
 	return out
 end
 
---- Lays notes out for the Notes tab, which has no word wrap and only colour for emphasis:
---- headings are coloured and set apart, long lines are wrapped. A heading is a line starting
---- with '#', '##' for a smaller one, or a short line in capitals.
+--- Lays notes out for the Notes tab, which has no word wrap and only colour for emphasis.
+--- The first line is the title. A heading is a line starting with '#', a short line in
+--- capitals, or a numbered line whose title is in capitals; '##' is a smaller heading. Under a
+--- heading every point gets its own bullet, a leading "Label:" is coloured, long lines are
+--- wrapped, and a paragraph opening with a loadout's name becomes that stage's block.
 function Adapter.FormatNotes(text)
-	local out = { }
+	local out, marks = { }, { }
 	local loadoutNames = { }
 	for _, spec in ipairs(Adapter.GetBuild().treeTab.specList) do
 		loadoutNames[#loadoutNames + 1] = tostring(spec.title or "")
 	end
-	-- Longest first, so "2 Acts 3-4" is not taken for a shorter name it starts with
+	-- Longest first, so a name is not taken for a shorter one it starts with
 	table.sort(loadoutNames, function(a, b)
 		return #a > #b
 	end)
@@ -4836,15 +4846,72 @@ function Adapter.FormatNotes(text)
 			out[#out + 1] = ""
 		end
 	end
+	local function isBullet(line)
+		return line:match("^%s*[%-%*%+]%s+%S") or line:match("^%s*%d+[%.%)]%s+%S")
+	end
+	-- One written line, wrapped, with a leading "Label:" picked out
+	local function emit(line)
+		for index, piece in ipairs(wrapNoteLine(line)) do
+			if index == 1 then
+				local lead, label, rest = piece:match("^(%s*[%-%*%+]%s+)(%u[^:%.;,%(\"]-:)(%s.*)$")
+				if not lead then
+					lead, label, rest = piece:match("^(%s*[%-%*%+]%s+)(%u[^:%.;,%(\"]-:)()$")
+					rest = lead and "" or nil
+				end
+				if lead and #label <= 32 then
+					piece = lead .. NOTE_LABEL .. label .. NOTE_TEXT .. rest
+				end
+			end
+			out[#out + 1] = piece
+		end
+	end
+	-- A paragraph as separate points
+	local function sentences(paragraph)
+		paragraph = paragraph:gsub("(%f[%a]e%.g%.)%s", "%1\1"):gsub("(%f[%a]i%.e%.)%s", "%1\1"):gsub("(%f[%a]vs%.)%s", "%1\1")
+		paragraph = paragraph:gsub("([%.!%?]%)?)%s+(%u)", "%1\n%2"):gsub("([%.!%?]%)?)%s+(\"%u)", "%1\n%2")
+		local list = { }
+		for sentence in (paragraph .. "\n"):gmatch("(.-)\n") do
+			sentence = sentence:gsub("\1", " "):gsub("^%s+", ""):gsub("%s+$", "")
+			if sentence ~= "" then
+				list[#list + 1] = sentence
+			end
+		end
+		return list
+	end
+
+	-- Join wrapped continuation lines back onto their bullet, and set the tools' own lines aside
+	local lines = { }
 	for line in (noteSource(text) .. "\n"):gmatch("(.-)\n") do
 		line = line:gsub("%s+$", "")
+		if isNoteMark(line) then
+			marks[#marks + 1] = line
+		elseif line ~= NOTE_MARKS_CAPTION then
+			local previous = lines[#lines]
+			if previous and previous ~= "" and isBullet(previous) and line:match("^%s%s+%S") and not isBullet(line) then
+				lines[#lines] = previous .. " " .. line:gsub("^%s+", "")
+			else
+				lines[#lines + 1] = line
+			end
+		end
+	end
+
+	local inSection, titled = false, false
+	for _, line in ipairs(lines) do
 		local sub, title = line:match("^(#+)%s*(.-)%s*#*$")
+		local under
 		if not sub and #line <= 70 and line:match("%u") and not line:match("%l") and select(2, line:gsub("%a", "")) >= 3 then
 			sub, title = "#", line
 		end
-		-- A paragraph that opens with a loadout's name becomes that stage's own block
+		if not sub then
+			-- "6. ASCENDANCY (Shaman)": the capitals are the heading, the rest goes beneath it
+			local number, caps, rest = line:match("^(%d+[%.%)]%s+)(%u[%u%s&/,%-]+%u)%s*(.*)$")
+			if number and #line <= 110 and not caps:match("%l") and select(2, caps:gsub("%a", "")) >= 3 and (rest == "" or rest:match("^[%(%-:]")) then
+				sub, title = "#", number .. caps
+				under = rest:gsub("^[%-:]%s*", ""):gsub("^%((.*)%)$", "%1")
+			end
+		end
 		local stageName, stageText
-		if not sub and not isNoteMark(line) then
+		if not sub then
 			for _, name in ipairs(loadoutNames) do
 				if #name > 0 and line:sub(1, #name) == name and line:sub(#name + 1):match("^%s*[:%-]%s*%S") then
 					stageName, stageText = name, line:sub(#name + 1):gsub("^%s*[:%-]%s*", "")
@@ -4852,25 +4919,11 @@ function Adapter.FormatNotes(text)
 				end
 			end
 		end
-		if stageName then
+		if line == "" then
 			blank()
-			out[#out + 1] = NOTE_SUBHEADING .. stageName .. NOTE_TEXT
-			-- One point per line; a new labelled part ("Tree:", "Gear:") always starts a line
-			stageText = stageText:gsub("([%.;])%s+(%u[%a ]-:%s)", "%1\n%2"):gsub("%.%s+(%u)", ".\n%1")
-			for sentence in (stageText .. "\n"):gmatch("(.-)\n") do
-				sentence = sentence:gsub("^%s+", ""):gsub(";$", "")
-				if sentence ~= "" then
-					local label = sentence:match("^%u[%a ]-:%s")
-					if not label and #out > 0 and out[#out]:sub(1, 2) ~= "- " and out[#out]:sub(1, 2) ~= "  " then
-						sentence = "Skills: " .. sentence
-					end
-					for _, piece in ipairs(wrapNoteLine("- " .. sentence)) do
-						out[#out + 1] = piece
-					end
-				end
-			end
-		elseif isNoteMark(line) then
-			out[#out + 1] = line
+		elseif not titled and not sub and #out == 0 and #line <= 90 then
+			out[#out + 1] = NOTE_TITLE .. line .. NOTE_TEXT
+			titled = true
 		elseif sub and title ~= "" then
 			blank()
 			if #sub == 1 then
@@ -4878,16 +4931,52 @@ function Adapter.FormatNotes(text)
 			else
 				out[#out + 1] = NOTE_SUBHEADING .. title .. NOTE_TEXT
 			end
-		elseif line == "" then
-			blank()
-		else
-			for _, piece in ipairs(wrapNoteLine(line)) do
-				out[#out + 1] = piece
+			inSection = true
+			if under and under ~= "" then
+				emit("- " .. under:sub(1, 1):upper() .. under:sub(2))
 			end
+		elseif stageName then
+			blank()
+			out[#out + 1] = NOTE_SUBHEADING .. stageName .. NOTE_TEXT
+			-- A labelled part ("Tree:", "Gear:") always starts its own point
+			stageText = stageText:gsub("([%.;])%s+(%u[%a ]-:%s)", "%1\n%2")
+			local first = true
+			for part in (stageText .. "\n"):gmatch("(.-)\n") do
+				for _, sentence in ipairs(sentences(part)) do
+					sentence = sentence:gsub(";$", ".")
+					if first and not sentence:match("^%u[%a ]-:%s") then
+						sentence = "Skills: " .. sentence
+					end
+					first = false
+					emit("- " .. sentence)
+				end
+			end
+		elseif isBullet(line) then
+			-- "1) one 2) two" written on one line is a list
+			if line:match("^%s*1%)%s") then
+				line = line:gsub("%s+(%d+%)%s)", "\n%1")
+			end
+			for item in (line .. "\n"):gmatch("(.-)\n") do
+				emit(item)
+			end
+		elseif inSection then
+			for _, sentence in ipairs(sentences(line)) do
+				emit("- " .. sentence)
+			end
+		else
+			emit(line)
 		end
+		titled = titled or #out > 0
 	end
 	while out[#out] == "" do
 		out[#out] = nil
+	end
+	if #marks > 0 then
+		out[#out + 1] = ""
+		out[#out + 1] = NOTE_MARKS_CAPTION
+		for _, mark in ipairs(marks) do
+			out[#out + 1] = mark
+		end
 	end
 	return table.concat(out, "\n")
 end

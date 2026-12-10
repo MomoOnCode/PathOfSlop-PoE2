@@ -215,10 +215,7 @@ register({
 			local existing = adapter.GetNotes()
 			text = existing .. ((existing ~= "" and not existing:match("\n$")) and "\n" or "") .. text
 		end
-		if args.format ~= false then
-			text = adapter.FormatNotes(text)
-		end
-		local written, marksKept = adapter.SetNotesKeepingMarks(text)
+		local written, marksKept = adapter.SetNotesKeepingMarks(text, args.format ~= false)
 		return { length = #written, stageLinesKept = marksKept > 0 and marksKept or nil }
 	end,
 })
