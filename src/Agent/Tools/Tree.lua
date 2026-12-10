@@ -129,7 +129,7 @@ register({
 		attribute = attributeParam,
 		weapon_set = schema.integer("Allocate as weapon set passive points: 1 or 2. Default 0, normal points."),
 		within_loadout = schema.string("Name of a later stage's loadout whose routes, point kinds and attribute choices to follow."),
-		allow_overspend = schema.boolean("Keep going when the tree passes the passive points the level has. Default false: the batch stops at the node that overspends."),
+		allow_overspend = schema.boolean("Keep going when the tree passes the passive points the level has. Default false: the node that would overspend is not taken and the batch stops there."),
 	}, { "nodes" }),
 	handler = function(args)
 		return change(function()
@@ -151,9 +151,18 @@ register({
 					for position, entry in ipairs(added) do
 						names[position] = entry.name .. (entry.attribute and (" (" .. entry.attribute .. ")") or "") .. (entry.weaponSet and (" [set " .. tostring(entry.weaponSet) .. "]") or "")
 					end
-					done[#done + 1] = { node = tostring(wanted), nodesAllocated = #added, allocated = names }
 					if adapter.GetPointBudget().passivePointsLeft < 0 and not args.allow_overspend then
-						failed = { node = tostring(wanted), error = "Stopped: this node took the tree past the passive points a character of this level has. Undo it or raise the level" }
+						-- Take the node back so the tree is left within its points
+						pcall(adapter.Undo, "tree")
+						if adapter.GetPointBudget().passivePointsLeft < 0 then
+							done[#done + 1] = { node = tostring(wanted), nodesAllocated = #added, allocated = names }
+							failed = { node = tostring(wanted), error = "Stopped: this node took the tree past the passive points a character of this level has, and it could not be taken back. Undo it or raise the level" }
+						else
+							failed = { node = tostring(wanted), error = "Not taken: it needs " .. #added .. " point(s), more than a character of this level has left. Nothing after it was tried" }
+							converted = nil
+						end
+					else
+						done[#done + 1] = { node = tostring(wanted), nodesAllocated = #added, allocated = names }
 					end
 					for _, entry in ipairs(converted or { }) do
 						changedKind[#changedKind + 1] = entry

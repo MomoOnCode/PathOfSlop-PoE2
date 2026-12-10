@@ -4671,15 +4671,16 @@ function Adapter.ItemTextProblems(itemId)
 			end
 		end
 	end
-	local most = item.rarity == "RARE" and 3 or 1
+	local most = item.rarity == "RARE" and (item.type == "Jewel" and 2 or 3) or 1
+	-- Lines of unknown kind still take a place: too many lines in all is too many of something
+	if prefixes <= most and suffixes <= most and prefixes + suffixes + unknownKind > most * 2 then
+		problems[#problems + 1] = "TOO MANY MODIFIERS: " .. (prefixes + suffixes + unknownKind) .. " explicit lines; a " .. item.rarity:lower() .. " " .. (item.type == "Jewel" and "jewel" or "item") .. " has at most " .. most .. " prefixes and " .. most .. " suffixes (a hybrid modifier uses two lines)"
+	end
 	if prefixes > most then
 		problems[#problems + 1] = "TOO MANY PREFIXES: " .. prefixes .. " prefix lines; a " .. item.rarity:lower() .. " item has at most " .. most .. " prefixes (hybrid modifiers use two lines for one prefix)"
 	end
 	if suffixes > most then
 		problems[#problems + 1] = "TOO MANY SUFFIXES: " .. suffixes .. " suffix lines; a " .. item.rarity:lower() .. " item has at most " .. most .. " suffixes"
-	end
-	if total > most * 2 + 2 then
-		problems[#problems + 1] = "TOO MANY MODIFIERS: " .. total .. " explicit lines; a " .. item.rarity:lower() .. " item has at most " .. (most * 2) .. " modifiers"
 	end
 	return problems
 end

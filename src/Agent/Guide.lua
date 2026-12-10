@@ -68,6 +68,9 @@ HONEST NUMBERS
 - If get_gem says part of a skill is not supported by Path of Building, do not put that skill in Full DPS; its figure can be badly off.
 - Gems need a character level for each gem level. fit_gem_levels sets every gem in the loadout to the highest level the stage's character can use; run it after copying a loadout to another level.
 - A skill with several versions (a crossbow's projectile and beam, a hit and its explosion) is measured one version at a time and the versions are not added up. Pick the version that is the skill's real damage with set_skill_options, and say in the notes which one the number is.
+- A skill that keeps dealing damage on its own after one use (a storm, a wall, ground that burns) gets a DPS figure of one hit times cast speed, which is not what it does. Keep such skills out of Full DPS and describe them in words.
+- Where neither these tools nor a current source gives a fact (when a gem tier or an ascendancy point arrives, how many supports a skill holds at a stage), write "unverified" beside it. That is better than a confident guess.
+- Item ids are reused after delete_item: read ids from each result, do not count them.
 - A new character has no spirit of its own: it all comes from quest rewards and gear, so an early stage has little or none.
 - Full DPS should include only skills that really are used together. A group is not included until you include it (set_skill_group include_in_full_dps); with none included Full DPS reads 0.
 - Maximum hit taken per damage type answers "will this one-shot me". Effective hit pool is a modelled average and is not the same thing.
