@@ -5086,7 +5086,8 @@ function Adapter.SearchEverything(query, options)
 		if #matched > 0 or (hasAllWords(label) and not (exclude and label:find(exclude, 1, true))) then
 			local entry = extra or { }
 			entry.name = name
-			entry.lines = #matched > 0 and matched or nil
+			-- Found by its name alone: show what it does
+			entry.lines = #matched > 0 and matched or (#lines > 0 and #lines <= 8 and lines or nil)
 			table.insert(groups[kind], entry)
 		end
 	end
