@@ -4788,6 +4788,17 @@ local function stripNoteColours(text)
 	return (tostring(text):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""))
 end
 
+-- Laid-out notes back to what was written: coloured headings become '#' and '##' lines again
+local function noteSource(text)
+	local lines = { }
+	for line in (tostring(text):gsub("\r", "") .. "\n"):gmatch("(.-)\n") do
+		local heading = line:match("^%^xE8B84A=== (.-) ===")
+		local subheading = line:match("^%^x8FC7E8(.-)%^7$")
+		lines[#lines + 1] = heading and ("# " .. heading) or subheading and ("## " .. subheading) or line
+	end
+	return stripNoteColours(table.concat(lines, "\n"))
+end
+
 local function wrapNoteLine(line)
 	if #line <= NOTE_WIDTH then
 		return { line }
@@ -4812,18 +4823,53 @@ end
 --- with '#', '##' for a smaller one, or a short line in capitals.
 function Adapter.FormatNotes(text)
 	local out = { }
+	local loadoutNames = { }
+	for _, spec in ipairs(Adapter.GetBuild().treeTab.specList) do
+		loadoutNames[#loadoutNames + 1] = tostring(spec.title or "")
+	end
+	-- Longest first, so "2 Acts 3-4" is not taken for a shorter name it starts with
+	table.sort(loadoutNames, function(a, b)
+		return #a > #b
+	end)
 	local function blank()
 		if #out > 0 and out[#out] ~= "" then
 			out[#out + 1] = ""
 		end
 	end
-	for line in (stripNoteColours(text):gsub("\r", "") .. "\n"):gmatch("(.-)\n") do
+	for line in (noteSource(text) .. "\n"):gmatch("(.-)\n") do
 		line = line:gsub("%s+$", "")
 		local sub, title = line:match("^(#+)%s*(.-)%s*#*$")
 		if not sub and #line <= 70 and line:match("%u") and not line:match("%l") and select(2, line:gsub("%a", "")) >= 3 then
 			sub, title = "#", line
 		end
-		if isNoteMark(line) then
+		-- A paragraph that opens with a loadout's name becomes that stage's own block
+		local stageName, stageText
+		if not sub and not isNoteMark(line) then
+			for _, name in ipairs(loadoutNames) do
+				if #name > 0 and line:sub(1, #name) == name and line:sub(#name + 1):match("^%s*[:%-]%s*%S") then
+					stageName, stageText = name, line:sub(#name + 1):gsub("^%s*[:%-]%s*", "")
+					break
+				end
+			end
+		end
+		if stageName then
+			blank()
+			out[#out + 1] = NOTE_SUBHEADING .. stageName .. NOTE_TEXT
+			-- One point per line; a new labelled part ("Tree:", "Gear:") always starts a line
+			stageText = stageText:gsub("([%.;])%s+(%u[%a ]-:%s)", "%1\n%2"):gsub("%.%s+(%u)", ".\n%1")
+			for sentence in (stageText .. "\n"):gmatch("(.-)\n") do
+				sentence = sentence:gsub("^%s+", ""):gsub(";$", "")
+				if sentence ~= "" then
+					local label = sentence:match("^%u[%a ]-:%s")
+					if not label and #out > 0 and out[#out]:sub(1, 2) ~= "- " and out[#out]:sub(1, 2) ~= "  " then
+						sentence = "Skills: " .. sentence
+					end
+					for _, piece in ipairs(wrapNoteLine("- " .. sentence)) do
+						out[#out + 1] = piece
+					end
+				end
+			end
+		elseif isNoteMark(line) then
 			out[#out + 1] = line
 		elseif sub and title ~= "" then
 			blank()
@@ -4847,7 +4893,7 @@ function Adapter.FormatNotes(text)
 end
 
 function Adapter.GetPlainNotes()
-	return stripNoteColours(Adapter.GetNotes())
+	return noteSource(Adapter.GetNotes())
 end
 
 return Adapter
