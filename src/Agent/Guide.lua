@@ -36,6 +36,7 @@ WEAPON SETS AND SKILL OPTIONS
 - A character carries two weapon sets and the game swaps to the right one per skill. Use the second set when a skill needs a different weapon or different passives: equip into Weapon 1 Swap, bind the skill with set_skill_group weapon_set, and spend that set's own passive points with allocate_node weapon_set. get_weapon_sets shows the whole arrangement. Say in the notes which skills use which set and why.
 - Many skills have several versions, parts or stages, and Path of Building measures only the one selected. get_skill_options shows them; set them to what the player really does, and never leave stages at a maximum the player cannot keep up.
 - Weapon set points: each quest passive point can buy one node in set 1 and one in set 2, so the two sets' nodes are counted in pairs. A node allocated with weapon_set makes the whole way to it a set point, so lay the way as ordinary points first. A set's node cannot be reached through the other set's nodes, and ordinary nodes cannot hang from a set node (Path of Building turns the set node ordinary and says so under changedKind).
+- Each set can hold as many set points as quest passive points collected by that level (check_build shows weaponSetPointsEach).
 - Only the set in hand counts: resistances or life on a set-2 shield do nothing while set 1 is out. Cap resistances without relying on the off set.
 - get_skill_stats reads any skill's numbers without changing the main skill. The main skill is remembered per loadout.
 - For some skills (slams and others reported per use) Path of Building's CombinedDPS is the damage of one use and ignores speed; rankings say so in statNote. Rank those with stat TotalDPS.
@@ -60,7 +61,9 @@ HONEST NUMBERS
 - rank_nodes and rank_supports count conditional bonuses in full. Entries marked conditional need a real source for the condition; for a node several points away compare gain with ownGainPercent to see what the node itself gives.
 - An effect that is only up part of the time (an infusion, a buff from a kill, a curse on a boss that resists it) has only an on/off box. Leave it off for the headline number and give the "with it" number alongside, saying what it needs.
 - If get_gem says part of a skill is not supported by Path of Building, do not put that skill in Full DPS; its figure can be badly off.
-- Gems need a character level for each gem level (get_gem shows it; check_build flags gems above the stage's level). Lower gem levels when you copy a loadout down to an earlier stage.
+- Gems need a character level for each gem level. fit_gem_levels sets every gem in the loadout to the highest level the stage's character can use; run it after copying a loadout to another level.
+- A skill with several versions (a crossbow's projectile and beam, a hit and its explosion) is measured one version at a time and the versions are not added up. Pick the version that is the skill's real damage with set_skill_options, and say in the notes which one the number is.
+- A new character has no spirit of its own: it all comes from quest rewards and gear, so an early stage has little or none.
 - Full DPS should include only skills that really are used together. A group is not included until you include it (set_skill_group include_in_full_dps); with none included Full DPS reads 0.
 - Maximum hit taken per damage type answers "will this one-shot me". Effective hit pool is a modelled average and is not the same thing.
 - Lines Path of Building does not understand (list_unsupported_mods) are missing from the numbers. Do not paper over them with custom modifiers unless you tell the player exactly what you assumed.

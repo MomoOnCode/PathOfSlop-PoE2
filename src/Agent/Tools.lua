@@ -121,10 +121,12 @@ local function change(edit)
 		adapter.EnsureCalculated()
 		local after, afterRaw = adapter.SnapshotStats()
 		result.statChanges = statChanges(hadStats and before or { }, after, hadStats and beforeRaw or nil, afterRaw)
-		local warnings = adapter.GetWarnings()
-		if #warnings > 0 then
-			result.warnings = warnings
+		-- The edit's own warnings first, then the ones Path of Building shows
+		local warnings = type(result.warnings) == "table" and result.warnings or { }
+		for _, warning in ipairs(adapter.GetWarnings()) do
+			warnings[#warnings + 1] = warning
 		end
+		result.warnings = #warnings > 0 and warnings or nil
 		return result
 	end)
 end

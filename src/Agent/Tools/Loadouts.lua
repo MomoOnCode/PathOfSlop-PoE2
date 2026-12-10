@@ -65,8 +65,16 @@ local function checkProgression()
 	local respecStages = readRespecStages()
 	local stages = { }
 	local problems = 0
+	local overBudget = 0
 	for index, loadout in ipairs(loadouts) do
 		local stage = { name = loadout.name, level = adapter.GetStageLevel(loadout.name), passivePointsUsed = loadout.passivePointsUsed }
+		if stage.level then
+			stage.passivePointsAvailable = stage.level - 1 + adapter.QuestPointsAtLevel(stage.level)
+			if stage.passivePointsUsed > stage.passivePointsAvailable then
+				stage.overBudget = stage.passivePointsUsed - stage.passivePointsAvailable
+				overBudget = overBudget + 1
+			end
+		end
 		if index > 1 then
 			local previous = loadouts[index - 1].name
 			local missing = adapter.CompareLoadoutTrees(previous, loadout.name)
@@ -90,9 +98,16 @@ local function checkProgression()
 		end
 		stages[index] = stage
 	end
+	if overBudget > 0 then
+		return {
+			ok = false,
+			summary = overBudget .. " stage(s) use more passive points than a character of that stage's level has (overBudget)." .. (problems > 0 and (" " .. problems .. " stage(s) also drop or change nodes the previous stage had.") or ""),
+			stages = stages,
+		}
+	end
 	return {
 		ok = problems == 0,
-		summary = problems == 0 and "Every stage's tree contains the previous stage's tree, apart from marked respec stages."
+		summary = problems == 0 and "Every stage's tree contains the previous stage's tree, apart from marked respec stages, and no stage is over its passive points."
 			or (problems .. " stage(s) drop nodes that the previous stage had, or hold them as a different kind of point (ordinary against weapon set), which costs respec points. Fix the earlier or later tree, or mark the stage with mark_respec_stage."),
 		stages = stages,
 	}

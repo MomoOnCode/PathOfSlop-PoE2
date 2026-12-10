@@ -184,3 +184,14 @@ register({
 		return adapter.GetGroupStats(args.group)
 	end,
 })
+
+register({
+	name = "fit_gem_levels",
+	description = "Set every skill gem in the active loadout to the highest gem level a character of the build's level can use (20 at most). Use it after copying a loadout to an earlier stage, or after raising a stage's level. Item-granted skills are left alone.",
+	inputSchema = schema.input({ level = schema.integer("Character level to fit to. Default is the build's current level.") }),
+	handler = function(args)
+		return change(function()
+			return adapter.FitGemLevels(args.level)
+		end)
+	end,
+})

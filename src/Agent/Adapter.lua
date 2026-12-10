@@ -913,11 +913,22 @@ function Adapter.DeallocateNode(idOrName)
 	if not node.alloc then
 		error(node.dn .. " is not allocated", 0)
 	end
-	local removed = { }
-	for _, depNode in ipairs(node.depends) do
-		removed[#removed + 1] = { id = depNode.id, name = depNode.dn, type = depNode.type }
+	local before = { }
+	for id, allocNode in pairs(spec.allocNodes) do
+		before[id] = { id = id, name = allocNode.dn, type = (spec.tree.nodes[id] and spec.tree.nodes[id].isAttribute) and "Attribute" or allocNode.type, weaponSet = (allocNode.allocMode or 0) ~= 0 and allocNode.allocMode or nil }
 	end
 	spec:DeallocNode(node)
+	spec:BuildAllDependsAndPaths()
+	-- Everything that is gone, including weapon set nodes that hung from the removed ones
+	local removed = { }
+	for id, entry in pairs(before) do
+		if not spec.allocNodes[id] and not HIDDEN_NODE_TYPES[entry.type] then
+			removed[#removed + 1] = entry
+		end
+	end
+	table.sort(removed, function(a, b)
+		return a.id < b.id
+	end)
 	spec:AddUndoState()
 	build.buildFlag = true
 	return removed
@@ -1145,8 +1156,8 @@ end
 function Adapter.RemoveSkillGroup(index)
 	local build = Adapter.GetBuild()
 	local skillsTab = build.skillsTab
-	index = tonumber(index)
 	local group = getGroup(build, index)
+	index = groupIndex(build, group)
 	if group.source then
 		error("This skill group is granted by an item or passive and cannot be removed", 0)
 	end
@@ -1188,6 +1199,9 @@ function Adapter.SetGem(groupNumber, gemIndex, change)
 			error("Group " .. tostring(groupNumber) .. " (" .. Adapter.Plain(group.displayLabel or group.label or "") .. ") is granted by an item or passive: its skill and level come from there and cannot be edited. Group numbers can shift when items change, so check list_skills", 0)
 		end
 		if change.name and change.name ~= "" then
+			if gemIndex == 1 and group.label and group.label == gemInstance.nameSpec then
+				group.label = nil
+			end
 			gemInstance = makeGem(build, { name = change.name, level = change.level, quality = change.quality or gemInstance.quality, enabled = gemInstance.enabled, count = gemInstance.count })
 			group.gemList[gemIndex] = gemInstance
 		end
@@ -1235,7 +1249,7 @@ function Adapter.SetSkillGroup(groupNumber, change)
 		group.set2 = wanted ~= "1"
 	end
 	afterSkillEdit(build, group)
-	return describeGroup(build, group, tonumber(groupNumber))
+	return describeGroup(build, group, groupIndex(build, group))
 end
 
 --- Picks the main skill: the group, and optionally which active skill inside it.
@@ -2658,6 +2672,27 @@ function Adapter.CheckBuild()
 		spirit.reserved = spirit.total - spirit.unreserved
 		problem("Spirit is over-reserved by %d", -spirit.unreserved)
 	end
+	-- Reservation can differ with the weapon set in hand: check both, and report the worse
+	do
+		local okCalc, calcFunc = pcall(getCalculator, build)
+		if okCalc then
+			local worst
+			for weaponSet = 1, 2 do
+				local okSet, output = pcall(calcFunc, { weaponSet = weaponSet })
+				local unreserved = okSet and type(output) == "table" and tonumber(output.SpiritUnreserved)
+				if unreserved then
+					spirit["unreservedWithSet" .. weaponSet] = unreserved
+					worst = worst and math.min(worst, unreserved) or unreserved
+				end
+			end
+			if spirit.unreservedWithSet1 and spirit.unreservedWithSet2 and spirit.unreservedWithSet1 ~= spirit.unreservedWithSet2 then
+				note("Unreserved spirit is %d with weapon set 1 in hand and %d with set 2: Path of Building only counts reservations for the set in hand, so the smaller figure is the one to plan with", spirit.unreservedWithSet1, spirit.unreservedWithSet2)
+				if worst < 0 and spirit.unreserved >= 0 then
+					problem("Spirit is over-reserved by %d when the other weapon set is in hand", -worst)
+				end
+			end
+		end
+	end
 	if number("ManaUnreserved") < 0 then
 		problem("Mana is over-reserved by %d", -number("ManaUnreserved"))
 	end
@@ -2665,7 +2700,8 @@ function Adapter.CheckBuild()
 	if mana.costPerUse > mana.unreserved then
 		problem("The main skill costs %d mana but only %d is available", mana.costPerUse, mana.unreserved)
 	end
-	mana.costPerSecond = mana.costPerUse * number("Speed")
+	-- PoB's own figure allows for reloads, clips and cooldowns; cost times speed is the fallback
+	mana.costPerSecond = number("ManaPerSecondCost") > 0 and number("ManaPerSecondCost") or mana.costPerUse * number("Speed")
 	mana.recoveredPerSecond = mana.regenPerSecond + number("ManaLeechGainRate")
 	if mana.costPerUse > 0 and mana.costPerSecond > mana.recoveredPerSecond then
 		mana.secondsUntilEmpty = mana.unreserved / (mana.costPerSecond - mana.recoveredPerSecond)
@@ -2700,6 +2736,13 @@ function Adapter.CheckBuild()
 		weaponSet1PointsUsed = weaponSet1,
 		weaponSet2PointsUsed = weaponSet2,
 	}
+	local weaponSetCap = questPoints + number("PassivePointsToWeaponSetPoints")
+	points.weaponSetPointsEach = weaponSetCap
+	for index, count in ipairs({ weaponSet1 or 0, weaponSet2 or 0 }) do
+		if count > weaponSetCap then
+			problem("Weapon set %d has %d points but a level %d character has collected about %d for each set", index, count, build.characterLevel, weaponSetCap)
+		end
+	end
 	if normalUsed > available then
 		problem("%d passive points are allocated but a level %d character has about %d", normalUsed, build.characterLevel, available)
 	elseif normalUsed < available then
@@ -2817,7 +2860,12 @@ function Adapter.CheckBuild()
 		note("%d modifier line(s) are not understood by Path of Building and are missing from the numbers (list_unsupported_mods)", #unsupported)
 	end
 	for _, warning in ipairs(Adapter.GetWarnings()) do
-		problem(warning)
+		if warning:find("passives available", 1, true) then
+			-- Unspent weapon set points are a choice, and PoB counts them against the whole campaign's total
+			note("%s (Path of Building counts every quest point; this level has %d for each set)", warning, weaponSetCap)
+		else
+			problem(warning)
+		end
 	end
 
 	return {
@@ -4304,14 +4352,47 @@ function Adapter.CopyTreeFromLoadout(loadoutName, options)
 		end
 	end
 	if options.fill ~= false then
+		local setCap = Adapter.QuestPointsAtLevel(build.characterLevel)
 		local progressed = true
 		while count < budget and progressed do
 			progressed = false
+			local _, _, used1, used2 = Adapter.CountPoints(spec)
+			local setUsed = { used1, used2 }
 			local nextId
 			for id, node in pairs(later) do
 				local mine = spec.nodes[id]
-				if mine and not mine.alloc and not mine.ascendancyName and not HIDDEN_NODE_TYPES[mine.type] and (not nextId or id < nextId) then
-					local mode = node.allocMode or 0
+				local mode = node.allocMode or 0
+				if mine and not mine.alloc and not mine.ascendancyName and not HIDDEN_NODE_TYPES[mine.type] and (not nextId or id < nextId)
+					and (mode == 0 or setUsed[mode] < setCap) then
+					for _, other in ipairs(mine.linked) do
+						local otherMode = other.allocMode or 0
+						if other.alloc and later[other.id] and (otherMode == 0 or otherMode == mode) then
+							nextId = id
+							break
+						end
+					end
+				end
+			end
+			if nextId then
+				take({ nextId })
+				progressed = true
+			end
+		end
+	end
+	-- Weapon set points come in pairs: where one set has fewer nodes than the other, its next
+	-- nodes cost nothing. Take those from the later tree too, up to what the level has collected.
+	if options.fill ~= false then
+		local cap = Adapter.QuestPointsAtLevel(build.characterLevel)
+		local progressed = true
+		while progressed do
+			progressed = false
+			local _, _, used1, used2 = Adapter.CountPoints(spec)
+			local usedBySet = { used1, used2 }
+			local nextId
+			for id, node in pairs(later) do
+				local mode = node.allocMode or 0
+				local mine = spec.nodes[id]
+				if mode ~= 0 and mine and not mine.alloc and usedBySet[mode] < usedBySet[3 - mode] and usedBySet[mode] < cap and (not nextId or id < nextId) then
 					for _, other in ipairs(mine.linked) do
 						local otherMode = other.allocMode or 0
 						if other.alloc and later[other.id] and (otherMode == 0 or otherMode == mode) then
@@ -4454,6 +4535,38 @@ function Adapter.GetGroupStats(groupNumber)
 		out.note = "Path of Building reports this skill per use: CombinedDPS is the damage of one use and does not count speed. Use TotalDPS to compare speed."
 	end
 	return out
+end
+
+-- Gem levels for a character level ---------------------------------------------------------
+
+--- Sets every gem in the active skill set that has levels to the highest level a character of
+--- the build's level can use (at most 20). Item-granted skills are left alone.
+function Adapter.FitGemLevels(level)
+	local build = Adapter.GetBuild()
+	level = tonumber(level) or build.characterLevel
+	local changed = { }
+	for index, group in ipairs(build.skillsTab.socketGroupList) do
+		for gemIndex, gemInstance in ipairs(group.gemList) do
+			local effect = gemInstance.gemData and gemInstance.gemData.grantedEffect
+			if effect and effect.levels and not (gemIndex == 1 and group.source) then
+				local best
+				for gemLevel = 1, 20 do
+					local data = effect.levels[gemLevel]
+					if data and (tonumber(data.levelRequirement) or 0) <= level then
+						best = gemLevel
+					end
+				end
+				if best and effect.levels[2] and best ~= gemInstance.level then
+					changed[#changed + 1] = { group = index, gem = tostring(gemInstance.nameSpec), from = gemInstance.level, to = best }
+					gemInstance.level = best
+				end
+			end
+		end
+		build.skillsTab:ProcessSocketGroup(group)
+	end
+	build.skillsTab:AddUndoState()
+	build.buildFlag = true
+	return { level = level, changed = changed }
 end
 
 return Adapter
