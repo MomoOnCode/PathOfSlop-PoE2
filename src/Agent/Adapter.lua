@@ -1312,7 +1312,7 @@ function Adapter.SearchGems(query, options)
 		local effect = gemData.grantedEffect
 		local isSupport = effect and effect.support and true or false
 		if effect and not effect.hideFromSideBar and (options.support == nil or options.support == isSupport) then
-			local text = (gemData.name .. " " .. (gemData.tagString or "") .. " " .. (gemData.gemType or "")):lower()
+			local text = (gemData.name .. " " .. (gemData.tagString or "") .. " " .. (gemData.gemType or "") .. " " .. (type(effect.description) == "string" and Adapter.Plain(effect.description) or "")):lower()
 			if hasAllWords(text, words) then
 				found[#found + 1] = {
 					name = gemData.name,
@@ -4983,6 +4983,211 @@ end
 
 function Adapter.GetPlainNotes()
 	return noteSource(Adapter.GetNotes())
+end
+
+-- One search across everything -----------------------------------------------------------------
+
+local gemTextCache = { }
+
+-- Every line of a gem's tooltip at its usual level, as get_gem shows it. Kept after first use.
+local function gemTextLines(build, gemData)
+	local cached = gemTextCache[gemData.name]
+	if cached then
+		return cached
+	end
+	local lines = { }
+	local gemInstance = {
+		nameSpec = gemData.name, gemId = gemData.id, gemData = gemData, skillId = gemData.grantedEffectId,
+		level = build.skillsTab:ProcessGemLevel(gemData) or 1,
+		quality = 0, enabled = true, enableGlobal1 = true, enableGlobal2 = true, count = 1,
+	}
+	local tooltip = new("Tooltip"):Tooltip()
+	local ok = pcall(LoadModule("Classes/GemTooltip").AddGemTooltip, tooltip, build, gemInstance, { })
+	if ok then
+		-- Tooltip text is wrapped; join the pieces of a sentence back together
+		local current
+		for _, line in ipairs(tooltip.lines) do
+			local text = line.text and Adapter.Plain(line.text):gsub("^%s+", ""):gsub("%s+$", "") or ""
+			if text ~= "" then
+				if current and not current:match("[%.%)]$") and text:match("^%l") then
+					current = current .. " " .. text
+				else
+					if current then
+						lines[#lines + 1] = current
+					end
+					current = text
+				end
+			end
+		end
+		if current then
+			lines[#lines + 1] = current
+		end
+	end
+	local effect = gemData.grantedEffect
+	if effect and type(effect.description) == "string" then
+		lines[#lines + 1] = Adapter.Plain(effect.description)
+	end
+	gemTextCache[gemData.name] = lines
+	return lines
+end
+
+local EVERYTHING_KINDS = { "uniques", "skillGems", "supportGems", "passives", "ascendancyPassives", "modifiers", "runes", "configOptions" }
+
+--- Everything in the game data whose text mentions the query: unique items, skill and support
+--- gems (their full effect text), passives of the tree and of every ascendancy, the modifiers
+--- items can roll, runes and soul cores, and configuration options. Every word of the query
+--- must be in the same line, or in the thing's name.
+function Adapter.SearchEverything(query, options)
+	local build = Adapter.GetBuild()
+	options = options or { }
+	local words = queryWords(query)
+	if #words == 0 then
+		error("Give the word or words to look for", 0)
+	end
+	-- Whole words only (a plural counts), so "power" does not find "powerful" or "empowered"
+	local patterns = { }
+	for index, word in ipairs(words) do
+		patterns[index] = "%f[%w]" .. word:gsub("%p", "%%%0") .. "s?%f[%W]"
+	end
+	local function hasAllWords(text)
+		for _, pattern in ipairs(patterns) do
+			if not text:find(pattern) then
+				return false
+			end
+		end
+		return true
+	end
+	local limit = math.max(1, math.min(tonumber(options.limit) or 12, 80))
+	local wanted
+	if type(options.only) == "table" and #options.only > 0 then
+		wanted = { }
+		for _, kind in ipairs(options.only) do
+			wanted[tostring(kind)] = true
+		end
+	end
+	local groups = { }
+	for _, kind in ipairs(EVERYTHING_KINDS) do
+		groups[kind] = { }
+	end
+	-- Adds a thing to a kind when its name or one of its lines has every word
+	local function consider(kind, name, lines, extra)
+		if wanted and not wanted[kind] then
+			return
+		end
+		local matched = { }
+		for _, line in ipairs(lines) do
+			if hasAllWords(line:lower(), words) then
+				matched[#matched + 1] = line
+			end
+		end
+		if #matched > 0 or hasAllWords(tostring(name):lower(), words) then
+			local entry = extra or { }
+			entry.name = name
+			entry.lines = #matched > 0 and matched or nil
+			table.insert(groups[kind], entry)
+		end
+	end
+
+	for _, item in pairs(main.uniqueDB.list) do
+		consider("uniques", Adapter.Plain(item.name), modLines(item), { type = item.type })
+	end
+	for _, gemData in pairs(build.data.gems) do
+		local effect = gemData.grantedEffect
+		if effect and not effect.hideFromSideBar then
+			local kind = effect.support and "supportGems" or "skillGems"
+			if not wanted or wanted[kind] then
+				consider(kind, gemData.name, gemTextLines(build, gemData), { tags = gemData.tagString })
+			end
+		end
+	end
+	local seenNode = { }
+	for _, node in pairs(build.spec.nodes) do
+		if not HIDDEN_NODE_TYPES[node.type] and node.dn then
+			local lines = { }
+			for _, line in ipairs(node.sd or { }) do
+				lines[#lines + 1] = Adapter.Plain(line)
+			end
+			-- Small passives repeat all over the tree: list each wording once
+			local key = node.dn .. "|" .. table.concat(lines, "|") .. "|" .. tostring(node.ascendancyName)
+			if seenNode[key] then
+				seenNode[key].count = seenNode[key].count + 1
+			else
+				local extra = { type = node.isAttribute and "Attribute" or node.type, ascendancy = node.ascendancyName, id = node.id, count = 1 }
+				local before = #groups[node.ascendancyName and "ascendancyPassives" or "passives"]
+				consider(node.ascendancyName and "ascendancyPassives" or "passives", node.dn, lines, extra)
+				if #groups[node.ascendancyName and "ascendancyPassives" or "passives"] > before then
+					seenNode[key] = extra
+				end
+			end
+		end
+	end
+	if not wanted or wanted.modifiers then
+		local seenMod = { }
+		for _, source in ipairs({ "Item", "Jewel", "Charm", "Flask", "Corruption", "Exclusive", "Desecrated" }) do
+			for _, mod in pairs(build.data.itemMods[source] or { }) do
+				if type(mod) == "table" then
+					for _, line in ipairs(mod) do
+						local text = Adapter.Plain(line)
+						local template = text:gsub("%(%-?[%d%.]+%-%-?[%d%.]+%)", "#"):gsub("[%d%.]+", "#")
+						local seen = seenMod[template]
+						if seen then
+							-- Keep the strongest tier's wording
+							if (mod.level or 0) > seen.level then
+								seen.level, seen.entry.name = mod.level or 0, text
+							end
+							if not seen.sources[source] then
+								seen.sources[source] = true
+								seen.entry.rolledOn = seen.entry.rolledOn .. ", " .. source
+							end
+						elseif hasAllWords(text:lower(), words) then
+							local entry = { name = text, type = mod.type, rolledOn = source }
+							seenMod[template] = { level = mod.level or 0, entry = entry, sources = { [source] = true } }
+							table.insert(groups.modifiers, entry)
+						end
+					end
+				end
+			end
+		end
+	end
+	for runeName, bySlot in pairs(build.data.itemMods.Runes or { }) do
+		local lines, seenLine = { }, { }
+		for slotType, runeMod in pairs(bySlot) do
+			for _, line in ipairs(runeMod) do
+				local text = Adapter.Plain(line) .. " (" .. tostring(slotType) .. ")"
+				if not seenLine[text] then
+					seenLine[text] = true
+					lines[#lines + 1] = text
+				end
+			end
+		end
+		table.sort(lines)
+		consider("runes", runeName, lines)
+	end
+	for _, varData in ipairs(configVars()) do
+		if varData.var and varData.label then
+			consider("configOptions", (Adapter.Plain(varData.label):gsub(":%s*$", "")), { type(varData.tooltip) == "string" and Adapter.Plain(varData.tooltip) or "" }, { option = varData.var })
+		end
+	end
+
+	local result, totals = { }, { }
+	for _, kind in ipairs(EVERYTHING_KINDS) do
+		local found = groups[kind]
+		if #found > 0 then
+			table.sort(found, function(a, b)
+				return tostring(a.name) < tostring(b.name)
+			end)
+			totals[kind] = #found
+			local page = { }
+			for index = 1, math.min(#found, limit) do
+				page[index] = found[index]
+				if page[index].count == 1 then
+					page[index].count = nil
+				end
+			end
+			result[kind] = page
+		end
+	end
+	return result, totals, limit
 end
 
 return Adapter

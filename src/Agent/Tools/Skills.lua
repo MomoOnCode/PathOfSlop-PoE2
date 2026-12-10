@@ -195,3 +195,30 @@ register({
 		end)
 	end,
 })
+
+register({
+	name = "search_everything",
+	description = "Find everything in the game data that mentions a word or phrase, in one call: unique items, skill gems and support gems (their whole effect text, including lines Path of Building cannot calculate), passives of the tree and of every ascendancy, modifiers items can roll, runes and soul cores, and configuration options. Use it to find what interacts with a mechanic: search the quantity itself ('Power', 'Glory', 'Presence', 'Cursed', 'per 25 Strength', 'Trigger', 'Remnant'). Every word must be in the same line, or in the thing's name, as a whole word ('Power' does not find 'powerful'; 'Curse' does not find 'Cursed', so try both forms). Each kind shows its first few matches and its total; ask for one kind with only and a larger limit to see the rest.",
+	inputSchema = schema.input({
+		query = schema.string("Word or words to look for, e.g. 'Power' or 'Presence double'."),
+		only = schema.list("Kinds to search; default all.", schema.string(nil, { "uniques", "skillGems", "supportGems", "passives", "ascendancyPassives", "modifiers", "runes", "configOptions" })),
+		limit = schema.integer("Most matches to show for each kind (default 12, at most 80)."),
+	}, { "query" }),
+	readOnly = true,
+	handler = function(args)
+		local result, totals, limit = adapter.SearchEverything(args.query, { only = args.only, limit = args.limit })
+		local more = { }
+		for kind, total in pairs(totals) do
+			if total > limit then
+				more[#more + 1] = kind .. " (" .. total .. ")"
+			end
+		end
+		table.sort(more)
+		return {
+			query = args.query,
+			totals = totals,
+			matches = result,
+			moreThanShown = #more > 0 and ("Only the first " .. limit .. " of each kind are shown. To see the rest of one: only = [kind] with a larger limit, or add a word. Cut short: " .. table.concat(more, ", ")) or nil,
+		}
+	end,
+})
