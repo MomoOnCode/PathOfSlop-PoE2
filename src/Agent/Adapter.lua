@@ -306,6 +306,7 @@ function Adapter.GetCalcSections(filter)
 						local label = Adapter.Plain(row.label)
 						local sectionLabel = Adapter.Plain(subSection.label or "")
 						if #values > 0 and (not filter or label:lower():find(filter, 1, true) or sectionLabel:lower():find(filter, 1, true)) then
+							-- One stat per value names the columns; rows without stat names follow the row above
 							rows[#rows + 1] = { label = label, values = values, stats = #stats > 0 and stats or nil }
 						end
 					end
@@ -3094,7 +3095,7 @@ function Adapter.RankRunes(itemId, options)
 		end
 		local gain = measure(rune.name) - base
 		if gain ~= 0 then
-			ranked[#ranked + 1] = { name = rune.name, type = rune.type, gain = gain, gainPercent = percentOf(gain, base), lines = runeLines(rune) }
+			ranked[#ranked + 1] = { name = rune.name, type = rune.type, limit = rune.limit, gain = gain, gainPercent = percentOf(gain, base), lines = runeLines(rune) }
 		end
 	end
 	table.sort(ranked, function(a, b)
@@ -4567,6 +4568,214 @@ function Adapter.FitGemLevels(level)
 	build.skillsTab:AddUndoState()
 	build.buildFlag = true
 	return { level = level, changed = changed }
+end
+
+-- Checking written item text -----------------------------------------------------------------
+
+local function modTemplate(line)
+	line = Adapter.Plain(line):lower()
+	line = line:gsub("%(%-?[%d%.]+%-%-?[%d%.]+%)", "#"):gsub("[%d%.]+", "#")
+	return (line:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function firstRange(line)
+	line = Adapter.Plain(line)
+	local low, high = line:match("%((%-?[%d%.]+)%-(%-?[%d%.]+)%)")
+	local plain = line:match("%-?[%d%.]+")
+	local rangeAt, plainAt = line:find("%(%-?[%d%.]+%-%-?[%d%.]+%)"), line:find("%-?[%d%.]+")
+	if low and rangeAt and plainAt and rangeAt <= plainAt then
+		return tonumber(low), tonumber(high)
+	end
+	return tonumber(plain), tonumber(plain)
+end
+
+--- What looks wrong with an item as written: lines Path of Building could not read, and for
+--- magic and rare items, modifiers the base cannot roll, too many of them, or values no tier
+--- reaches at the item's level. These are warnings: essences, desecration and corruption can
+--- produce lines an ordinary roll cannot.
+function Adapter.ItemTextProblems(itemId)
+	local build = Adapter.GetBuild()
+	local item = getItem(build, itemId)
+	local problems = { }
+	for _, listName in ipairs(MOD_LINE_LISTS) do
+		for _, modLine in ipairs(item[listName] or { }) do
+			if modLine.extra and item:CheckModLineVariant(modLine) then
+				problems[#problems + 1] = "NOT CALCULATED: '" .. Adapter.Plain(modLine.line) .. "' (Path of Building could not read: " .. Adapter.Plain(modLine.extra):gsub("^%s+", ""):gsub("%s+$", "") .. ")"
+			end
+		end
+	end
+	if (item.rarity ~= "RARE" and item.rarity ~= "MAGIC") or not item.affixes or not item.base then
+		return problems
+	end
+	-- Every line the base can roll, by its wording
+	local known = { }
+	for _, mod in pairs(item.affixes) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and item:GetModSpawnWeight(mod) > 0 then
+			for lineIndex, line in ipairs(mod) do
+				local template = modTemplate(line)
+				local entry = known[template]
+				if not entry then
+					entry = { types = { }, tiers = { } }
+					known[template] = entry
+				end
+				entry.types[mod.type] = true
+				local low, high = firstRange(line)
+				if low then
+					entry.tiers[#entry.tiers + 1] = { low = math.min(low, high), high = math.max(low, high), level = mod.level or 0, lines = #mod, lineIndex = lineIndex }
+				end
+			end
+		end
+	end
+	local itemLevel = tonumber(item.itemLevel)
+	local prefixes, suffixes, unknownKind, total = 0, 0, 0, 0
+	for _, modLine in ipairs(item.explicitModLines or { }) do
+		if item:CheckModLineVariant(modLine) and not modLine.crafted and not modLine.desecrated and not modLine.fractured then
+			total = total + 1
+			local text = Adapter.Plain(modLine.line)
+			local entry = known[modTemplate(text)]
+			if not entry then
+				unknownKind = unknownKind + 1
+				problems[#problems + 1] = "NOT A ROLL OF THIS BASE: '" .. text .. "' is not a prefix or suffix " .. tostring(item.baseName) .. " can roll (search_affixes lists what it can). Keep it only if it comes from an essence, desecration or corruption, and say so"
+			else
+				local isPrefix, isSuffix = entry.types.Prefix, entry.types.Suffix
+				if isPrefix and not isSuffix then
+					prefixes = prefixes + 1
+				elseif isSuffix and not isPrefix then
+					suffixes = suffixes + 1
+				else
+					unknownKind = unknownKind + 1
+				end
+				local value = firstRange(text)
+				if value and #entry.tiers > 0 then
+					-- A line can come from a modifier of its own and from hybrid modifiers at once
+					local bestSingle, bestHybrid, neededLevel = nil, 0, nil
+					for _, tier in ipairs(entry.tiers) do
+						if tier.lines > 1 then
+							bestHybrid = math.max(bestHybrid, tier.high)
+						else
+							bestSingle = bestSingle and math.max(bestSingle, tier.high) or tier.high
+						end
+					end
+					for _, tier in ipairs(entry.tiers) do
+						if (tier.lines == 1 or not bestSingle) and value <= tier.high and (not neededLevel or tier.level < neededLevel) then
+							neededLevel = tier.level
+						end
+					end
+					local best = (bestSingle or 0) + bestHybrid
+					if value > best then
+						problems[#problems + 1] = "ABOVE THE TOP TIER: '" .. text .. "' is more than this base can roll for that line (" .. tostring(best) .. " at most" .. (bestHybrid > 0 and bestSingle and ", with a hybrid modifier included" or "") .. ")"
+					elseif itemLevel and neededLevel and neededLevel > itemLevel and not (bestSingle and value > bestSingle) then
+						problems[#problems + 1] = "ITEM LEVEL TOO LOW: '" .. text .. "' needs item level " .. neededLevel .. " but the item says " .. itemLevel
+					end
+				end
+			end
+		end
+	end
+	local most = item.rarity == "RARE" and 3 or 1
+	if prefixes > most then
+		problems[#problems + 1] = "TOO MANY PREFIXES: " .. prefixes .. " prefix lines; a " .. item.rarity:lower() .. " item has at most " .. most .. " prefixes (hybrid modifiers use two lines for one prefix)"
+	end
+	if suffixes > most then
+		problems[#problems + 1] = "TOO MANY SUFFIXES: " .. suffixes .. " suffix lines; a " .. item.rarity:lower() .. " item has at most " .. most .. " suffixes"
+	end
+	if total > most * 2 + 2 then
+		problems[#problems + 1] = "TOO MANY MODIFIERS: " .. total .. " explicit lines; a " .. item.rarity:lower() .. " item has at most " .. (most * 2) .. " modifiers"
+	end
+	return problems
+end
+
+--- Which custom modifier lines Path of Building could not read.
+function Adapter.CustomModifierProblems()
+	local problems = { }
+	for _, group in ipairs(Adapter.GetCustomModifiers()) do
+		for line in (group.text .. "\n"):gmatch("([^\n]*)\n") do
+			if line:match("%S") then
+				local list, extra = modLib.parseMod(line)
+				if not list or extra then
+					problems[#problems + 1] = "NOT CALCULATED: custom modifier '" .. line .. "'" .. (extra and list and (" (could not read: " .. Adapter.Plain(extra) .. ")") or " (Path of Building does not understand this line)")
+				end
+			end
+		end
+	end
+	return problems
+end
+
+function Adapter.RemoveCustomModifierGroup(title)
+	local build = Adapter.GetBuild()
+	local configTab = build.configTab
+	local list = configTab.configSets[configTab.activeConfigSetId].customModsList
+	for index, block in ipairs(list) do
+		if block.title == title then
+			if #list == 1 then
+				block.text = ""
+			else
+				table.remove(list, index)
+			end
+			configTab:UpdateCustomModsControls()
+			configTab:AddUndoState()
+			configTab:BuildModList()
+			build.buildFlag = true
+			return Adapter.GetCustomModifiers()
+		end
+	end
+	error("No custom modifier group titled '" .. tostring(title) .. "'", 0)
+end
+
+--- What a comparison build's numbers assume, next to the open build's.
+function Adapter.GetComparisonSetup(index)
+	local entry = getComparison(index)
+	local build = Adapter.GetBuild()
+	local function setup(source)
+		local configTab = source.configTab
+		local out = {
+			level = source.characterLevel,
+			class = source.spec and source.spec.curClassName,
+			ascendancy = source.spec and source.spec.curAscendClassName,
+			treeVersion = source.spec and source.spec.treeVersion,
+			loadout = source.treeTab and source.treeTab.specList[source.treeTab.activeSpec] and source.treeTab.specList[source.treeTab.activeSpec].title or nil,
+			enemy = configTab.input.enemyIsBoss or configTab.placeholder.enemyIsBoss,
+			resistancePenalty = configTab.input.resistancePenalty or configTab.placeholder.resistancePenalty,
+			enemyDistance = configTab.input.enemyDistance or configTab.placeholder.enemyDistance,
+		}
+		local group = source.skillsTab.socketGroupList[source.mainSocketGroup]
+		local gem = group and group.gemList[1]
+		out.mainSkill = gem and tostring(gem.nameSpec) or (group and group.label) or nil
+		local custom = { }
+		for _, block in ipairs(configTab.configSets[configTab.activeConfigSetId].customModsList or { }) do
+			if block.enabled and (block.text or ""):match("%S") then
+				custom[#custom + 1] = block.text
+			end
+		end
+		out.customModifiers = #custom > 0 and custom or nil
+		return out
+	end
+	local open, compared = setup(build), setup(entry)
+	-- Options the two builds have set differently (quest rewards aside)
+	local different, seen = { }, { }
+	local function collect(from)
+		for name in pairs(from) do
+			if not seen[name] and not tostring(name):find("^quest") then
+				seen[name] = true
+				local mine, theirs = build.configTab.input[name], entry.configTab.input[name]
+				if (mine or false) ~= (theirs or false) then
+					different[#different + 1] = { option = tostring(name), openBuild = mine, comparedBuild = theirs }
+				end
+			end
+		end
+	end
+	collect(build.configTab.input)
+	collect(entry.configTab.input)
+	table.sort(different, function(a, b)
+		return a.option < b.option
+	end)
+	local notes = { }
+	if tostring(open.enemy) ~= tostring(compared.enemy) or tostring(open.resistancePenalty) ~= tostring(compared.resistancePenalty) then
+		notes[#notes + 1] = "The two builds are measured against different enemies or resistance penalties, so their damage and defence numbers are not like for like"
+	end
+	if open.treeVersion ~= compared.treeVersion then
+		notes[#notes + 1] = "The two builds use different passive tree versions; node ids and names may not line up"
+	end
+	return { openBuild = open, comparedBuild = compared, optionsSetDifferently = different, notes = #notes > 0 and notes or nil }
 end
 
 return Adapter

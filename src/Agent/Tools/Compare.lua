@@ -67,7 +67,7 @@ register({
 	description = "Compare the open build with a build in the Compare tab. Choose what to read: stats (sidebar stats side by side), tree (passives the two do not share), items (the compared build's gear) or skills (its skill groups).",
 	inputSchema = schema.input({
 		index = indexParam,
-		show = schema.list("What to return. Default is stats only.", schema.string(nil, { "stats", "tree", "items", "skills" })),
+		show = schema.list("What to return. Default is stats only.", schema.string(nil, { "stats", "tree", "items", "skills", "setup" })),
 	}),
 	readOnly = true,
 	handler = function(args)
@@ -76,6 +76,11 @@ register({
 			wanted[part] = true
 		end
 		local result = { }
+		-- What each side's numbers assume always comes along: a comparison means little without it
+		result.setup = adapter.GetComparisonSetup(args.index)
+		if not wanted.setup and not wanted.stats then
+			result.setup = { notes = result.setup.notes }
+		end
 		if wanted.stats then
 			result.stats = adapter.CompareStats(args.index)
 		end

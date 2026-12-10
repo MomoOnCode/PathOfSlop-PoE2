@@ -48,7 +48,12 @@ LOOKING THINGS UP
 - Set the level for a stage first (set_level). allocate_node then reports passive points used and left for that level.
 - Some skills, triggered ones especially, get no DPS figure from Path of Building. Judge them by AverageDamage per hit and say that uptime and trigger rate are your own estimate.
 - An added item has no rune sockets until set_runes gives it some; search_bases shows the most a base can have. Early leveling items realistically have few or none.
-- Item text is taken as written. Write a base's implicit line yourself (search_bases shows it), and add a 'Quality: N' line only if the player would really have that quality; without one it is 0.
+- Item text is taken as written. Write a base's implicit line yourself (search_bases shows it), and add a 'Quality: N' line only if the player would really have that quality; without one it is 0 (a unique taken from the database comes at 20 quality and middling rolls).
+- add_item and add_items check what you wrote and put anything doubtful under warnings: lines Path of Building could not read, modifiers the base cannot roll, more prefixes or suffixes than the rarity allows, a value above the top tier, a tier the item level is too low for. Fix the item or, for an essence, desecrated or corrupted line, keep it and say so in the notes. A rare's level requirement in Path of Building is only its base's, so set the Item Level line honestly for a levelling stage.
+- Gear beyond the main slots: jewels go in allocated jewel sockets (list_jewel_sockets); runes with rank_runes then set_runes (a rune with a limit counts once, and Path of Building warns when you pass it); an amulet anoint with rank_anoints then set_anoint. Flasks and charms can be equipped, but Path of Building calculates almost nothing of them: do not count on them in any number, and say in the notes what they are for.
+- set_custom_modifiers reports lines Path of Building could not read; a line it cannot read does nothing.
+- For where damage comes from, get_breakdown works on names like MainHand.AverageHit, MainHand.CritChance or MainHand.Lightning (the damage type), and get_calcs lists the names behind each row.
+- When comparing with another build (get_comparison), read its setup first: the two may be measured against different enemies.
 - Skill group numbers can shift when an item that grants a skill is equipped or removed. Address a group by its label or skill name instead of its number after item changes.
 - A ranking marked stoppedEarly hit its time limit and is incomplete: narrow it (type, max_distance, a filter) to get the rest.
 - rank_supports max_tier keeps the list to support tiers the character can have at that stage.

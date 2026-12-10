@@ -61,7 +61,9 @@ register({
 			error("Give text or unique", 0)
 		end
 		return change(function()
-			return { item = adapter.AddItem(text, { slot = args.slot, equip = args.equip }) }
+			local item = adapter.AddItem(text, { slot = args.slot, equip = args.equip })
+			local problems = adapter.ItemTextProblems(item.id)
+			return { item = item, warnings = #problems > 0 and problems or nil }
 		end)
 	end,
 })
@@ -150,7 +152,7 @@ register({
 	}, { "items" }),
 	handler = function(args)
 		return change(function()
-			local added, failed = { }, nil
+			local added, failed, warnings = { }, nil, { }
 			for index, entry in ipairs(args.items or { }) do
 				local ok, result = pcall(function()
 					if type(entry) ~= "table" then
@@ -170,8 +172,11 @@ register({
 					break
 				end
 				added[#added + 1] = { id = result.id, name = result.name, slot = result.slot }
+				for _, text in ipairs(adapter.ItemTextProblems(result.id)) do
+					warnings[#warnings + 1] = tostring(result.name) .. ": " .. text
+				end
 			end
-			return { added = added, stoppedAt = failed }
+			return { added = added, stoppedAt = failed, warnings = #warnings > 0 and warnings or nil }
 		end)
 	end,
 })

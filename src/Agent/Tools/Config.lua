@@ -11,21 +11,33 @@ register({
 	inputSchema = schema.input({
 		filter = schema.string("Text to look for in option names, labels and section names, e.g. 'enemy', 'boss', 'power charge'."),
 		all = schema.boolean("List every option, including ones that do not apply to this build."),
-		in_force = schema.boolean("Only options that are switched on or have a value, for a short list of what the numbers currently assume."),
+		in_force = schema.boolean("Only options that are switched on or have a value, for a short list of what the numbers currently assume. Quest rewards counted come as questRewardsCounted, and options nobody set whose default is in the numbers as defaultsCounted."),
 	}),
 	readOnly = true,
 	handler = function(args)
 		local options = adapter.ListConfigOptions(type(args.filter) == "string" and args.filter ~= "" and args.filter or nil, args.all)
+		local questRewards, defaults
 		if args.in_force then
 			local kept = { }
 			for _, option in ipairs(options) do
 				if option.applies and option.value ~= nil and option.value ~= false and option.section ~= "Quest Rewards" then
 					kept[#kept + 1] = option
+				elseif option.applies and option.value ~= nil and option.value ~= false then
+					questRewards = questRewards or { }
+					if option.value ~= "None" then
+						questRewards[#questRewards + 1] = option.label .. (option.value ~= true and (" = " .. tostring(option.value):gsub("%s+", " ")) or "")
+					end
+				elseif option.applies and option.value == nil and option.default ~= nil and option.default ~= false and option.default ~= 0 and not option.section:find("Enemy") then
+					-- Not set by anyone, but Path of Building's default is counted in the numbers
+					option.help = nil
+					option.choices = nil
+					defaults = defaults or { }
+					defaults[#defaults + 1] = option
 				end
 			end
 			options = kept
 		end
-		return { count = #options, options = options }
+		return { count = #options, options = options, questRewardsCounted = questRewards, defaultsCounted = defaults }
 	end,
 })
 
@@ -60,10 +72,16 @@ register({
 		text = schema.string("The modifier lines. Empty text clears the group."),
 		title = schema.string("Which group, by title."),
 		enabled = schema.boolean("Enable or disable the group."),
-	}, { "text" }),
+		remove = schema.boolean("Delete the titled group instead of changing it."),
+	}),
 	handler = function(args)
 		return change(function()
-			return { groups = adapter.SetCustomModifiers(args.text, args.title, args.enabled) }
+			if args.remove then
+				return { groups = adapter.RemoveCustomModifierGroup(args.title) }
+			end
+			local groups = adapter.SetCustomModifiers(args.text or "", args.title, args.enabled)
+			local problems = adapter.CustomModifierProblems()
+			return { groups = groups, warnings = #problems > 0 and problems or nil }
 		end)
 	end,
 })
