@@ -5065,6 +5065,7 @@ function Adapter.SearchEverything(query, options)
 			wanted[tostring(kind)] = true
 		end
 	end
+	local exclude = type(options.exclude) == "string" and options.exclude ~= "" and options.exclude:lower() or nil
 	local groups = { }
 	for _, kind in ipairs(EVERYTHING_KINDS) do
 		groups[kind] = { }
@@ -5076,11 +5077,13 @@ function Adapter.SearchEverything(query, options)
 		end
 		local matched = { }
 		for _, line in ipairs(lines) do
-			if hasAllWords(line:lower(), words) then
+			local lower = line:lower()
+			if hasAllWords(lower) and not (exclude and lower:find(exclude, 1, true)) then
 				matched[#matched + 1] = line
 			end
 		end
-		if #matched > 0 or hasAllWords(tostring(name):lower(), words) then
+		local label = (tostring(name) .. " " .. tostring(extra and extra.ascendancy or "")):lower()
+		if #matched > 0 or (hasAllWords(label) and not (exclude and label:find(exclude, 1, true))) then
 			local entry = extra or { }
 			entry.name = name
 			entry.lines = #matched > 0 and matched or nil
@@ -5139,7 +5142,7 @@ function Adapter.SearchEverything(query, options)
 								seen.sources[source] = true
 								seen.entry.rolledOn = seen.entry.rolledOn .. ", " .. source
 							end
-						elseif hasAllWords(text:lower(), words) then
+						elseif hasAllWords(text:lower()) and not (exclude and text:lower():find(exclude, 1, true)) then
 							local entry = { name = text, type = mod.type, rolledOn = source }
 							seenMod[template] = { level = mod.level or 0, entry = entry, sources = { [source] = true } }
 							table.insert(groups.modifiers, entry)
