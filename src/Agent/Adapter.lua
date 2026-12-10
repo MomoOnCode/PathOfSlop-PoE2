@@ -4779,4 +4779,75 @@ function Adapter.GetComparisonSetup(index)
 	return { openBuild = open, comparedBuild = compared, optionsSetDifferently = different, notes = #notes > 0 and notes or nil }
 end
 
+-- Notes layout ---------------------------------------------------------------------------------
+
+local NOTE_WIDTH = 88
+local NOTE_HEADING, NOTE_SUBHEADING, NOTE_TEXT = "^xE8B84A", "^x8FC7E8", "^7"
+
+local function stripNoteColours(text)
+	return (tostring(text):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""))
+end
+
+local function wrapNoteLine(line)
+	if #line <= NOTE_WIDTH then
+		return { line }
+	end
+	-- Continuation lines sit under the text of a bullet or numbered point
+	local lead = line:match("^(%s*[%-%*%+]%s+)") or line:match("^(%s*%d+[%.%)]%s+)") or line:match("^(%s*)") or ""
+	local indent = string.rep(" ", #lead)
+	local out, current = { }, lead
+	for word in line:sub(#lead + 1):gmatch("%S+") do
+		if #current + #word + 1 > NOTE_WIDTH and #current > #indent then
+			out[#out + 1] = (current:gsub("%s+$", ""))
+			current = indent
+		end
+		current = current .. word .. " "
+	end
+	out[#out + 1] = (current:gsub("%s+$", ""))
+	return out
+end
+
+--- Lays notes out for the Notes tab, which has no word wrap and only colour for emphasis:
+--- headings are coloured and set apart, long lines are wrapped. A heading is a line starting
+--- with '#', '##' for a smaller one, or a short line in capitals.
+function Adapter.FormatNotes(text)
+	local out = { }
+	local function blank()
+		if #out > 0 and out[#out] ~= "" then
+			out[#out + 1] = ""
+		end
+	end
+	for line in (stripNoteColours(text):gsub("\r", "") .. "\n"):gmatch("(.-)\n") do
+		line = line:gsub("%s+$", "")
+		local sub, title = line:match("^(#+)%s*(.-)%s*#*$")
+		if not sub and #line <= 70 and line:match("%u") and not line:match("%l") and select(2, line:gsub("%a", "")) >= 3 then
+			sub, title = "#", line
+		end
+		if isNoteMark(line) then
+			out[#out + 1] = line
+		elseif sub and title ~= "" then
+			blank()
+			if #sub == 1 then
+				out[#out + 1] = NOTE_HEADING .. "=== " .. title:upper() .. " ===" .. NOTE_TEXT
+			else
+				out[#out + 1] = NOTE_SUBHEADING .. title .. NOTE_TEXT
+			end
+		elseif line == "" then
+			blank()
+		else
+			for _, piece in ipairs(wrapNoteLine(line)) do
+				out[#out + 1] = piece
+			end
+		end
+	end
+	while out[#out] == "" do
+		out[#out] = nil
+	end
+	return table.concat(out, "\n")
+end
+
+function Adapter.GetPlainNotes()
+	return stripNoteColours(Adapter.GetNotes())
+end
+
 return Adapter

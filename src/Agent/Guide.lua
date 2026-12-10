@@ -92,6 +92,7 @@ PROGRESSION (GUIDES)
 
 THE NOTES (set_notes)
 The notes are the written guide that travels with the build. Published guides share a shape; follow it, and keep each section short and specific to this build. Leave a section out when you have nothing verified to say in it; a line saying "not planned" helps nobody.
+Layout: the Notes tab has no word wrap and no bold, so set_notes lays the text out for you. Start each section with a heading line beginning '# ' (and '## ' for a block inside a section, such as one stage); they are coloured and set apart. Write short lines and bullets starting '- ', one point each, not paragraphs. Long lines are wrapped for you.
 1. Summary: main skill, ascendancy, damage type, defence layers, how it plays, and the game patch and Path of Building version it was made with.
 2. Strengths and weaknesses: honest, including how gear-dependent it is and its known pain point.
 3. What the build needs: every build-defining item, skill, keystone or threshold, when each arrives, and what to use before then. Say plainly which are essential and which are optional upgrades.

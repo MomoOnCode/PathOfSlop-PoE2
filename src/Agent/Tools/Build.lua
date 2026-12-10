@@ -197,7 +197,7 @@ register({
 	inputSchema = schema.input({ }),
 	readOnly = true,
 	handler = function(args)
-		return { notes = adapter.GetNotes() }
+		return { notes = adapter.GetPlainNotes() }
 	end,
 })
 
@@ -207,12 +207,16 @@ register({
 	inputSchema = schema.input({
 		notes = schema.string("The notes text."),
 		append = schema.boolean("Add to the end of the existing notes instead of replacing them."),
+		format = schema.boolean("Lay the notes out for the Notes tab, which has no word wrap: colour and set apart headings (a line starting with '#', '##' for a smaller heading, or a short line in capitals) and wrap long lines. Default true."),
 	}, { "notes" }),
 	handler = function(args)
 		local text = tostring(args.notes or "")
 		if args.append then
 			local existing = adapter.GetNotes()
 			text = existing .. ((existing ~= "" and not existing:match("\n$")) and "\n" or "") .. text
+		end
+		if args.format ~= false then
+			text = adapter.FormatNotes(text)
 		end
 		local written, marksKept = adapter.SetNotesKeepingMarks(text)
 		return { length = #written, stageLinesKept = marksKept > 0 and marksKept or nil }
